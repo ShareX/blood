@@ -26,6 +26,12 @@ pub const EV_COMMIT: u32 = 16u32
 pub const EV_A11Y_ACTION: u32 = 17u32
 /// Key released: `mods` = modifier bits, `a` = named `HOST_KEY_*` or lowercase unshifted scalar (0 if none), `b` = raw hardware key code.
 pub const EV_KEY_UP: u32 = 18u32
+/// Files are being dragged over the window (Linux): `(a, b)` = position in 1/16 pt. Kind 19 is `EV_REOPEN`.
+pub const EV_FILE_HOVER: u32 = 20u32
+/// The file drag left the window or was abandoned.
+pub const EV_FILE_LEAVE: u32 = 21u32
+/// Files were dropped at `(a, b)`; `WindowHost.file_drop` takes their `text/uri-list`.
+pub const EV_FILE_DROP: u32 = 22u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
@@ -486,6 +492,10 @@ pub fn HostEvent.input(ev: ui.engine.HostEvent, pointer_x: f32, pointer_y: f32) 
         Option<ui.Input>.Some { value: ui.Input.Down { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0 } }
     } else if ev.kind == ui.engine.EV_UP {
         Option<ui.Input>.Some { value: ui.Input.Up { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0 } }
+    } else if ev.kind == ui.engine.EV_FILE_HOVER {
+        Option<ui.Input>.Some { value: ui.Input.FileHover { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0 } }
+    } else if ev.kind == ui.engine.EV_FILE_LEAVE {
+        Option<ui.Input>.Some { value: ui.Input.FileLeave }
     } else if ev.kind == ui.engine.EV_SCROLL {
         Option<ui.Input>.Some {
             value: ui.Input.Wheel {
@@ -539,6 +549,13 @@ pub fn HostEvent.ime_input(ev: ui.engine.HostEvent, move text: str) -> Option<ui
     }
 }
 
+/// Maps an `EV_FILE_DROP` host event carrying its URI list into the input a view routes.
+pub fn HostEvent.drop_input(ev: ui.engine.HostEvent, move uris: str) -> Option<ui.Input> {
+    if ev.kind != ui.engine.EV_FILE_DROP { return .None }
+    if uris.len == 0 { return .Some(ui.Input.FileLeave) }
+    .Some(ui.Input.FileDrop { x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0, uris: move uris })
+}
+
 namespace ui
 
 /// Snapshot of a window's logical size, backing pixel scale, and key-focus state.
@@ -557,6 +574,9 @@ pub fn Window.event_input(sh: ui.Window, ev: ui.engine.HostEvent, pointer_x: f32
     if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT {
         let text = ui.field_ime_text(sh.core.host_handle(), ev)
         ev.ime_input(move text)
+    } else if ev.kind == ui.engine.EV_FILE_DROP {
+        let uris = ui.take_file_drop(sh.core.host_handle())
+        ev.drop_input(move uris)
     } else {
         ev.input(pointer_x, pointer_y)
     }

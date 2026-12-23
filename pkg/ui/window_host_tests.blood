@@ -2,7 +2,7 @@
 /// C ABI layout, multi-window isolation, HUD panel flags & stacking levels, display queries,
 /// capability-gated short-circuiting, live cross-platform FFI dispatch, synchronous live-resize
 /// callbacks + re-entrancy guard, SurfaceMode min_w_pt/min_h_pt/scale_1x, zero-PNG BGRA8
-/// read_pixels + HostText, and 59-symbol parity
+/// read_pixels + HostText, and 60-symbol parity
 /// across `ui.WindowHost`, derived `pkg/ui/ui_host_abi_gen.h`, `pkg/ui/ui_host_abi.h`, and the native OS hosts.
 namespace ui.window_host_tests
 
@@ -224,6 +224,7 @@ priv fn all_blood_ui_syms() -> Vec<str> {
         "blood_ui_set_ime_cursor",
         "blood_ui_ime_preedit",
         "blood_ui_ime_commit",
+        "blood_ui_file_drop",
         // FD/socket wake (3; returns 0 when unsupported)
         "blood_ui_watch_fd",
         "blood_ui_rearm_fd",
@@ -365,6 +366,7 @@ priv fn host_abi_probe_c() -> str {
     uint64_t (*f46)(uint64_t, const UiImeCursor *, uint64_t) = blood_ui_set_ime_cursor;
     uint64_t (*f47)(uint64_t, uint8_t *, uint64_t) = blood_ui_ime_preedit;
     uint64_t (*f48)(uint64_t, uint8_t *, uint64_t) = blood_ui_ime_commit;
+    uint64_t (*f60)(uint64_t, uint8_t *, uint64_t) = blood_ui_file_drop;
     uint64_t (*f49)(uint64_t, uint32_t) = blood_ui_set_cursor;
     uint64_t (*f50)(uint64_t, const ClipRect *, uint64_t, uint64_t) = blood_ui_set_overlay_hits;
     uint64_t (*f51)(uint64_t, const uint8_t *, uint64_t) = blood_ui_set_title;
@@ -382,7 +384,7 @@ priv fn host_abi_probe_c() -> str {
     (void)f33; (void)f34; (void)f35; (void)f36; (void)f37; (void)f38; (void)f39; (void)f40;
     (void)f41; (void)f42; (void)f43; (void)f44; (void)f45; (void)f46; (void)f47; (void)f48;
     (void)f49; (void)f50; (void)f51; (void)f52; (void)f53; (void)f54; (void)f55; (void)f56;
-    (void)f57; (void)f58; (void)f59;
+    (void)f57; (void)f58; (void)f59; (void)f60;
 }
 "#)
     s
@@ -1039,20 +1041,20 @@ test "SurfaceMode unified_toolbar and min_w_pt/min_h_pt defaults, headless live-
     }
 }
 
-test "ui_host_abi_gen.h matches @derive(abi.C) byte-for-byte and all 59 WindowHost symbols pass C23 ABI and export checks" {
+test "ui_host_abi_gen.h matches @derive(abi.C) byte-for-byte and all 60 WindowHost symbols pass C23 ABI and export checks" {
     assert ui.OVERLAY_HIT_CAP == ui.engine.MAX_CLIPS
     let syms = all_blood_ui_syms()
-    assert syms.len() == 59u64
+    assert syms.len() == 60u64
 
     let raw_svc: str = ui.C_for_WindowHost()
     assert raw_svc.contains("blood_ui_live_relayout_cb")
     assert !raw_svc.contains("set_external_texture") && !raw_svc.contains("blood_mac_")
     assert !raw_svc.contains("nswindow") && !raw_svc.contains("post_pass")
     let raw_syms = extract_extern_blood_ui_syms(raw_svc)
-    assert raw_syms.len() == 60u64
+    assert raw_syms.len() == 61u64
     let derived_header: str = ui.host_abi_c_header()
     let gen_syms = extract_extern_blood_ui_syms(derived_header)
-    assert gen_syms.len() == 59u64
+    assert gen_syms.len() == 60u64
     for i in 0u64..syms.len() {
         assert gen_syms[i] == syms[i]
     }
@@ -1106,7 +1108,7 @@ void ui_win_hdr_probe(void) {
 
             let chk = run(["pkg-config", "--cflags", "wayland-client", "xkbcommon", "xcb"])?
             if chk.status is std.sys.Exit.Code { code: 0 } { return }
-            let src: str = "#include <errno.h>\n#include <stdint.h>\n#include \"pkg/ui/linux/shell_linux.c\"\nint main(void) {\n    if (blood_ui_capabilities() != 0uLL) return 1;\n    if (blood_ui_now_ns() != 0uLL) return 47;\n    UiDisplayMetrics dm = { 0 };\n    HostEvent ev = { 0 };\n    GlassKnobs gk = { 0 };\n    float xy[2] = { 0 };\n    uint8_t buf[8] = { 0 };\n    if (blood_ui_open(64, 64, buf, 1, 0) != 0) return 2;\n    if (blood_ui_close(0) != 0) return 3;\n    errno = 0; if (blood_ui_adopt(1) != 0 || errno != ENOSYS) return 102;\n    if (blood_ui_set_visible(1, 1) != 0 || errno != ENOSYS) return 4;\n    errno = 0; if (blood_ui_set_title(1, buf, 1) != 0 || errno != ENOSYS) return 43;\n    errno = 0; if (blood_ui_set_theme(1, 1) != 0 || errno != ENOSYS) return 48;\n    errno = 0; if (blood_ui_set_window_level(1, 2) != 0 || errno != ENOSYS) return 5;\n    errno = 0; blood_ui_set_logical_size(1, 320, 200); if (errno != ENOSYS) return 6;\n    errno = 0; if (blood_ui_set_min_size(1, 240.0f, 160.0f) != 0 || errno != ENOSYS) return 61;\n    errno = 0; if (blood_ui_set_cursor(1, UI_CURSOR_POINTER) != 0 || errno != ENOSYS) return 62;\n    errno = 0; if (blood_ui_set_overlay_hits(1, NULL, 0, 0) != 0 || errno != ENOSYS) return 63;\n    if (blood_ui_toggle_fullscreen(1) != 0) return 7;\n    if (blood_ui_post_event(1uLL, 1uLL, 0uLL, -16LL, -16LL) != 0) return 8;\n    if (blood_ui_poll(1, 0, &ev, 1) != 0) return 9;\n    if (blood_ui_poll_live(1, 0, &ev, 1, NULL, 0) != 0) return 91;\n    blood_ui_wait(0uLL); blood_ui_wait(5uLL);\n    if (blood_ui_present_frame(1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0) != 0) return 10;\n    if (blood_ui_gpu_fence(1, 0) != 0) return 101;\n    if (blood_ui_font(1, 16, buf, 1, 0) != 0) return 11;\n    { uint64_t bo = 0; if (blood_ui_field_offsets(1, buf, 1, 13.0f, 0, &bo, 1, xy, 1) != 0) return 111; }\n    errno = 0; if (blood_ui_clipboard_read(1, buf, 8) != 0 || errno != ENOSYS) return 112;\n    errno = 0; if (blood_ui_clipboard_write(1, buf, 1) != 0 || errno != ENOSYS) return 113;\n    if (blood_ui_measure_text(1, buf, 1, 14.0f, 0, NULL, 0) != 0.0f) return 12;\n    { float fm[4] = { 0 }; errno = 0; if (blood_ui_font_metrics(1, 13.0f, 0, fm, 4) != 0 || errno != ENOSYS) return 121; }\n    if (blood_ui_image(1, 0, buf, 4, 1, 1) != 0) return 13;\n    if (blood_ui_image_release(1, 1) != 0) return 14;\n    if (blood_ui_screenshot(1, buf, 1) != 0) return 15;\n    errno = 0; if (blood_ui_read_pixels(1, NULL, 0) != 0 || errno != ENOSYS) return 151;\n    errno = 0; if (blood_ui_read_pixels(1, buf, 8) != 0 || errno != ENOSYS) return 152;\n    if (blood_ui_display_at_pointer(1, &dm, 1) != 0) return 16;\n    if (blood_ui_window_display(1, &dm, 1) != 0) return 17;\n    if (blood_ui_set_ui_scale(1, 1250) != 0) return 18;\n    if (blood_ui_ui_scale(0) != 1.0f) return 19;\n    if (blood_ui_register_hotkey(1, 1, 49, 1) != 0) return 20;\n    if (blood_ui_unregister_hotkey(1, 1) != 0) return 21;\n    if (blood_ui_set_glass(1, &gk, 1) != 0) return 22;\n    if (blood_ui_upload_external_pixels(1, 1, buf, 4, 1, 1, 4, 0) != 0) return 23;\n    if (blood_ui_clear_external_texture(1, 1) != 0) return 24;\n    if (blood_ui_evict_icon(1, buf, 1) != 0) return 25;\n    if (blood_ui_haptic(1, 0) != 0) return 26;\n    if (blood_ui_set_screen_share_private(1, 1) != 0) return 27;\n    if (blood_ui_set_dock_icon_visible(1, 0) != 0) return 28;\n    if (blood_ui_panel_has_key_focus(1) != 0) return 29;\n    if (blood_ui_panel_origin(1, xy, 2) != 0) return 30;\n    if (blood_ui_set_panel_origin(1, 10.0f, 20.0f) != 0) return 31;\n    if (blood_ui_hide_to_app(1, 1) != 0) return 32;\n    if (blood_ui_launch_prev_pid(1) != 0) return 33;\n    if (blood_ui_reload_shaders(1, buf, 1) != 0) return 34;\n    if (blood_ui_shader_reload_status(1, buf, 8) != 0) return 35;\n    UiA11yNode an = { 0 }; UiImeCursor ic = { 0 }; uint64_t rem = 1;\n    if (sizeof(an) != 64 || _Alignof(UiA11yNode) != 8) return 36;\n    if (sizeof(ic) != 32 || _Alignof(UiImeCursor) != 4) return 37;\n    errno = 0; if (blood_ui_a11y_update(1, &an, 1, &rem, 1, buf, 1, 0, 0) != 0 || errno != ENOSYS) return 38;\n    errno = 0; if (blood_ui_a11y_announce(1, buf, 1, 1) != 0 || errno != ENOSYS) return 39;\n    errno = 0; if (blood_ui_set_ime_cursor(1, &ic, 1) != 0 || errno != ENOSYS) return 40;\n    errno = 0; if (blood_ui_ime_preedit(1, buf, 8) != 0 || errno != ENOSYS) return 41;\n    errno = 0; if (blood_ui_ime_commit(1, buf, 8) != 0 || errno != ENOSYS) return 42;\n    if (blood_ui_watch_fd(1, 0, 0u) != 0) return 44;\n    if (blood_ui_rearm_fd(1) != 0) return 45;\n    if (blood_ui_unwatch_fd(1) != 0) return 46;\n    if (blood_ui_font_features(1, 16, buf, 1) != 0) return 49;\n    return 0;\n}\n"
+            let src: str = "#include <errno.h>\n#include <stdint.h>\n#include \"pkg/ui/linux/shell_linux.c\"\nint main(void) {\n    if (blood_ui_capabilities() != 0uLL) return 1;\n    if (blood_ui_now_ns() != 0uLL) return 47;\n    UiDisplayMetrics dm = { 0 };\n    HostEvent ev = { 0 };\n    GlassKnobs gk = { 0 };\n    float xy[2] = { 0 };\n    uint8_t buf[8] = { 0 };\n    if (blood_ui_open(64, 64, buf, 1, 0) != 0) return 2;\n    if (blood_ui_close(0) != 0) return 3;\n    errno = 0; if (blood_ui_adopt(1) != 0 || errno != ENOSYS) return 102;\n    if (blood_ui_set_visible(1, 1) != 0 || errno != ENOSYS) return 4;\n    errno = 0; if (blood_ui_set_title(1, buf, 1) != 0 || errno != ENOSYS) return 43;\n    errno = 0; if (blood_ui_set_theme(1, 1) != 0 || errno != ENOSYS) return 48;\n    errno = 0; if (blood_ui_set_window_level(1, 2) != 0 || errno != ENOSYS) return 5;\n    errno = 0; blood_ui_set_logical_size(1, 320, 200); if (errno != ENOSYS) return 6;\n    errno = 0; if (blood_ui_set_min_size(1, 240.0f, 160.0f) != 0 || errno != ENOSYS) return 61;\n    errno = 0; if (blood_ui_set_cursor(1, UI_CURSOR_POINTER) != 0 || errno != ENOSYS) return 62;\n    errno = 0; if (blood_ui_set_overlay_hits(1, NULL, 0, 0) != 0 || errno != ENOSYS) return 63;\n    if (blood_ui_toggle_fullscreen(1) != 0) return 7;\n    if (blood_ui_post_event(1uLL, 1uLL, 0uLL, -16LL, -16LL) != 0) return 8;\n    if (blood_ui_poll(1, 0, &ev, 1) != 0) return 9;\n    if (blood_ui_poll_live(1, 0, &ev, 1, NULL, 0) != 0) return 91;\n    blood_ui_wait(0uLL); blood_ui_wait(5uLL);\n    if (blood_ui_present_frame(1, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0, 0) != 0) return 10;\n    if (blood_ui_gpu_fence(1, 0) != 0) return 101;\n    if (blood_ui_font(1, 16, buf, 1, 0) != 0) return 11;\n    { uint64_t bo = 0; if (blood_ui_field_offsets(1, buf, 1, 13.0f, 0, &bo, 1, xy, 1) != 0) return 111; }\n    errno = 0; if (blood_ui_clipboard_read(1, buf, 8) != 0 || errno != ENOSYS) return 112;\n    errno = 0; if (blood_ui_clipboard_write(1, buf, 1) != 0 || errno != ENOSYS) return 113;\n    if (blood_ui_measure_text(1, buf, 1, 14.0f, 0, NULL, 0) != 0.0f) return 12;\n    { float fm[4] = { 0 }; errno = 0; if (blood_ui_font_metrics(1, 13.0f, 0, fm, 4) != 0 || errno != ENOSYS) return 121; }\n    if (blood_ui_image(1, 0, buf, 4, 1, 1) != 0) return 13;\n    if (blood_ui_image_release(1, 1) != 0) return 14;\n    if (blood_ui_screenshot(1, buf, 1) != 0) return 15;\n    errno = 0; if (blood_ui_read_pixels(1, NULL, 0) != 0 || errno != ENOSYS) return 151;\n    errno = 0; if (blood_ui_read_pixels(1, buf, 8) != 0 || errno != ENOSYS) return 152;\n    if (blood_ui_display_at_pointer(1, &dm, 1) != 0) return 16;\n    if (blood_ui_window_display(1, &dm, 1) != 0) return 17;\n    if (blood_ui_set_ui_scale(1, 1250) != 0) return 18;\n    if (blood_ui_ui_scale(0) != 1.0f) return 19;\n    if (blood_ui_register_hotkey(1, 1, 49, 1) != 0) return 20;\n    if (blood_ui_unregister_hotkey(1, 1) != 0) return 21;\n    if (blood_ui_set_glass(1, &gk, 1) != 0) return 22;\n    if (blood_ui_upload_external_pixels(1, 1, buf, 4, 1, 1, 4, 0) != 0) return 23;\n    if (blood_ui_clear_external_texture(1, 1) != 0) return 24;\n    if (blood_ui_evict_icon(1, buf, 1) != 0) return 25;\n    if (blood_ui_haptic(1, 0) != 0) return 26;\n    if (blood_ui_set_screen_share_private(1, 1) != 0) return 27;\n    if (blood_ui_set_dock_icon_visible(1, 0) != 0) return 28;\n    if (blood_ui_panel_has_key_focus(1) != 0) return 29;\n    if (blood_ui_panel_origin(1, xy, 2) != 0) return 30;\n    if (blood_ui_set_panel_origin(1, 10.0f, 20.0f) != 0) return 31;\n    if (blood_ui_hide_to_app(1, 1) != 0) return 32;\n    if (blood_ui_launch_prev_pid(1) != 0) return 33;\n    if (blood_ui_reload_shaders(1, buf, 1) != 0) return 34;\n    if (blood_ui_shader_reload_status(1, buf, 8) != 0) return 35;\n    UiA11yNode an = { 0 }; UiImeCursor ic = { 0 }; uint64_t rem = 1;\n    if (sizeof(an) != 64 || _Alignof(UiA11yNode) != 8) return 36;\n    if (sizeof(ic) != 32 || _Alignof(UiImeCursor) != 4) return 37;\n    errno = 0; if (blood_ui_a11y_update(1, &an, 1, &rem, 1, buf, 1, 0, 0) != 0 || errno != ENOSYS) return 38;\n    errno = 0; if (blood_ui_a11y_announce(1, buf, 1, 1) != 0 || errno != ENOSYS) return 39;\n    errno = 0; if (blood_ui_set_ime_cursor(1, &ic, 1) != 0 || errno != ENOSYS) return 40;\n    errno = 0; if (blood_ui_ime_preedit(1, buf, 8) != 0 || errno != ENOSYS) return 41;\n    errno = 0; if (blood_ui_ime_commit(1, buf, 8) != 0 || errno != ENOSYS) return 42;\n    if (blood_ui_watch_fd(1, 0, 0u) != 0) return 44;\n    if (blood_ui_rearm_fd(1) != 0) return 45;\n    if (blood_ui_unwatch_fd(1) != 0) return 46;\n    if (blood_ui_font_features(1, 16, buf, 1) != 0) return 49;\n    errno = 0; if (blood_ui_file_drop(1, buf, 8) != 0 || errno != ENOSYS) return 50;\n    return 0;\n}\n"
             let cpath: str = td.join("abi.c")?
             let bpath: str = td.join("abi.bin")?
             std.sys.write_text(cpath, src)?
