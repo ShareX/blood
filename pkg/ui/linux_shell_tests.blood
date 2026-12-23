@@ -243,6 +243,36 @@ int main(void) {
     }
 }
 
+test "the Linux host compiles without inline assembly, as a fetched ui dependency does, and still names its libraries in .deplibs" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_linux_deplibs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let probe: str = td.join("probe.c")?
+        std.sys.write_text(probe, "#include \"ui_linux.h\"\nUI_LINUX_DEP_LIB(\"ui-probe-a\");\nUI_LINUX_DEP_LIB(\"ui-probe-b\");\n")?
+        let files: Vec<str> = [probe]
+        for name in ["shell", "wgpu", "text", "a11y", "protocols"] { files.push("pkg/ui/linux/${name}_linux.c") }
+        let obj: str = td.join("out.o")?
+        for i in 0..files.len() {
+            // The three `-fno-*` flags are what Blood appends to every external package's C compile.
+            let built = run([
+                "clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+                "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include",
+                "-Ipkg/ui", "-Ipkg/ui/linux", "-Ipkg/ui/linux/third_party", "-Ipkg/ui/mac",
+                "-fno-gnu-inline-asm", "-fno-asm-blocks", "-fno-autolink",
+                "-c", files[i].clone(), "-o", obj.clone(),
+            ])?
+            assert built.stderr == ""
+            assert built.status is std.sys.Exit.Code { code: 0 }
+            if i == 0 {
+                let bytes = std.sys.Fs.read_regular_bounded(obj, 1048576u64)?
+                assert std.bytes.rfind(bytes.view_of(), b".deplibs") is .Some(_)
+                assert std.bytes.rfind(bytes.view_of(), b"ui-probe-a\0ui-probe-b\0") is .Some(_)
+            }
+        }
+    }
+}
+
 test "the headless Linux host renders fonts, an uploaded image and moving strokes through real Vulkan into a checked PNG" {
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
