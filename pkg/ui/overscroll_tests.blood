@@ -816,7 +816,7 @@ priv fn outset_draw(s: OutsetApp, mut v: ui.View<u64>) {
 }
 
 test "overscroll: stretch outset expands span and card stretch_rect while keeping clip and Style size" {
-    assert std.mem.size_of<ui.Style>() == 456u64
+    assert std.mem.size_of<ui.Style>() == 472u64 // FORK PATCH: #3155 (456 + 16 for focus_ink)
     let app = OutsetApp {}
     let w = ui.Scene.open<u64>(128, 200.0, 400.0)
     let sh = ui.FakeShell {}
