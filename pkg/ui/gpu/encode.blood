@@ -916,8 +916,10 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         // Leave two points of the surface between the control and its
         // 1.5 pt ring. Both contours have the same corner centers.
         let inset = FOCUS_OUTSET
-        let base_ink = theme_palette(theme).text
-        let ink = ui.Color { a: 0.80, ..base_ink }
+        let ink = match shown.style[i].focus_ink {
+            .Some(c) => c
+            .None => ui.Color { a: 0.80, ..theme_palette(theme).text }
+        }
         let fq = ui.engine.quad(at.inset(-inset), clip, ui.engine.QUAD_RECT, flags, eff_radius + inset,
             1.5, clear, ink, 0.0, 0.0, 0.0, alpha)
         let fq2 = if asym {
