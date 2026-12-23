@@ -13,11 +13,20 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
 | 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `3f8d4c91` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
+| 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `0329d3f8` | Not reported |
 
 ## Details
 
 1. Test: `the Linux host compiles without inline assembly, as a fetched ui dependency does` in
    `pkg/ui/linux_shell_tests.blood`. Windows has a separate report, anomalyco/blood#214, not patched here.
+2. Wayland data device and XDND 5 targets for `text/uri-list`. New host events 20 to 22 (hover, leave,
+   drop), `WindowHost.file_drop`, `on_input` kinds `FileHover`, `FileLeave`, `FileDrop`, and
+   `ui.dropped_paths`. Local file URIs only; at most 65536 bytes; the Wayland read is non-blocking with a
+   500 ms total limit and, after the first byte, a 100 ms idle limit; X11 refuses oversized and incremental (INCR) transfers. No capability
+   bit: `CAP_FILE_DROP` stays reserved because active bits must be contiguous. macOS and Windows report no
+   drops. Tests: `pkg/ui/file_drop_tests.blood` and `file drop helpers bound the read ...` in
+   `pkg/ui/linux_shell_tests.blood`. Real drags from a GTK 3 source, on X11 (Xvfb) and
+   Wayland (Sway), were checked by hand on 2026-12-24; no automatic test covers a real drag source.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
