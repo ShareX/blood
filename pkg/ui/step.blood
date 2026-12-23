@@ -105,6 +105,12 @@ pub enum Input {
     Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 }
     /// Committed text for the focused field (`composed` is true when IME preedit preceded it).
     Commit { text: str, composed: bool = false }
+    /// Files are being dragged over the window at this point.
+    FileHover { x: f32, y: f32 }
+    /// The file drag left the window or was abandoned.
+    FileLeave
+    /// Files were dropped here; decode `uris` with `ui.dropped_paths`.
+    FileDrop { x: f32, y: f32, uris: str }
     /// Drop pointer capture without committing a click (blur or pointer cancellation).
     Cancel
     /// Focus or activate an enabled control in the last presented frame by stable identity.
@@ -2058,6 +2064,9 @@ priv fn clone_input(ev: ui.Input) -> ui.Input {
         ui.Input.Key { key, mods } => ui.Input.Key { key, mods }
         ui.Input.Preedit { text, cursor_start, cursor_end } => ui.Input.Preedit { text: text.clone(), cursor_start, cursor_end }
         ui.Input.Commit { text, composed } => ui.Input.Commit { text: text.clone(), composed }
+        ui.Input.FileHover { x, y } => ui.Input.FileHover { x, y }
+        ui.Input.FileLeave => ui.Input.FileLeave
+        ui.Input.FileDrop { x, y, uris } => ui.Input.FileDrop { x, y, uris: uris.clone() }
         ui.Input.Cancel => ui.Input.Cancel
         ui.Input.Focus { id } => ui.Input.Focus { id }
         ui.Input.Activate { id } => ui.Input.Activate { id }
@@ -2543,8 +2552,48 @@ fn apply_input_plan<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, move plan: ui
     }
 }
 
+/// Probes the `on_input` node under a file drag. A node the drag moves off hears `FileLeave`
+/// first; with no node to tell, the event takes the ordinary (no-op) path.
+priv fn route_file_drag<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input) -> Pump<Msg> {
+    let at: Option<(f32, f32)> = match ev {
+        ui.Input.FileHover { x, y } => .Some((x, y))
+        ui.Input.FileDrop { x, y, .. } => .Some((x, y))
+        _ => .None
+    }
+    let hit: Option<(InputTarget, ui.Rect)> = if at is .Some((x, y)) && w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
+        .Some((InputTarget { owner: p.target.owner, window: p.target.window, epoch: p.target.epoch }, rect))
+    } else {
+        .None
+    }
+    let mods = d.input_meta.mods
+    let time_ns = d.input_meta.time_ns
+    if w.eph.file_over is .Some(prev) && !(hit is .Some((tgt, _)) && tgt == prev) {
+        w.eph.file_over = .None
+        if input_owner_live(w.authority, w.members, prev) && w.input_rect_for(prev.owner.key) is .Some(rect) {
+            if !(ev is ui.Input.FileLeave) {
+                w.input_stashed = .Some(clone_input(ev))
+                d.input_flags = d.input_flags | INP_RESUME_STASHED
+            }
+            return start_probe(mut d, mut w, prev.owner.key, .NotifyOnly, make_focus_ev(.FileLeave, rect, mods, time_ns))
+        }
+    }
+    if at is .Some((x, y)) && hit is .Some((tgt, rect)) {
+        let kind: ui.InputKind = if ev is ui.Input.FileDrop { uris, .. } {
+            w.eph.file_over = .None
+            ui.InputKind.FileDrop { uris: uris.clone() }
+        } else {
+            w.eph.file_over = .Some(tgt)
+            ui.InputKind.FileHover
+        }
+        return start_probe(mut d, mut w, tgt.owner.key, .NotifyOnly, make_pos_ev(move kind, x, y, rect, mods, time_ns))
+    }
+    let plan = ui.input_begin(mut w, ev, d.input_serial)
+    apply_input_plan(mut d, mut w, move plan)
+}
+
 fn route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input) -> Pump<Msg> {
     match ev {
+        ui.Input.FileHover { .. } | ui.Input.FileLeave | ui.Input.FileDrop { .. } => route_file_drag(mut d, mut w, ev)
         ui.Input.Down { x, y } => {
             let meta = d.input_meta
             if meta.button is .Left {
@@ -3017,6 +3066,10 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
                     .None => ()
                 }
             }
+            let p = route_input_after_prefix(mut d, mut w, ev)
+            return (move d, move p)
+        }
+        ui.Input.FileHover { .. } | ui.Input.FileLeave | ui.Input.FileDrop { .. } => {
             let p = route_input_after_prefix(mut d, mut w, ev)
             return (move d, move p)
         }
@@ -4358,6 +4411,7 @@ fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> Inp
         ui.Input.Preedit { text, cursor_start, cursor_end } => {
             (paint_if(ui.engine.field_preedit(mut w, text, cursor_start, cursor_end)), .Done)
         }
+        ui.Input.FileHover { .. } | ui.Input.FileLeave | ui.Input.FileDrop { .. } => (ui.engine.FrameKind.Idle, .Done)
         ui.Input.Commit { text, composed } => {
             let prep = ui.engine.field_commit(mut w, text, composed)
             match move prep.pending {
