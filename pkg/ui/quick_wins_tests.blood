@@ -360,6 +360,15 @@ test "keeps focus ring on transparent box and skips invisible surfaces" {
         let want_q = quad(at.inset(-3.5), clip, QUAD_RECT, 0u32, 7.5, 1.5, ui.Color.clear(), want_ink, 0.0, 0.0, 0.0, alpha)
             .with_radii(7.5, 11.5, 5.5, 9.5)
         assert_quad_bits(fb_full.quads[0u64], want_q)
+
+        let own_ink = ui.Color.from_rgb(0xdc1f3au32, 1.0)
+        w.slab.shown.style[fi].focus_ink = .Some(own_ink)
+        let fb_own = FrameBuffers.new()
+        encode_gpu(w.slab.v.decl, w.slab.shown, th, mut fb_own)
+        assert fb_own.quads.len() == 1u64
+        let own_q = quad(at.inset(-3.5), clip, QUAD_RECT, 0u32, 7.5, 1.5, ui.Color.clear(), own_ink, 0.0, 0.0, 0.0, alpha)
+            .with_radii(7.5, 11.5, 5.5, 9.5)
+        assert_quad_bits(fb_own.quads[0u64], own_q)
     }
 }
 
