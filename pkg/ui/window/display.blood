@@ -8,6 +8,11 @@ pub const DISPLAY_HAS_NOTCH: u32 = 1u32
 pub const DISPLAY_IS_PRIMARY: u32 = 2u32
 /// `DisplayMetrics.flags` bit 2: `frame`/`visible` origin is top-left (Linux); unset is bottom-left (macOS).
 pub const DISPLAY_TOP_LEFT_ORIGIN: u32 = 4u32
+// FORK PATCH: #4: distinguish unknown primary and work area from false/full-screen guesses.
+/// `DisplayMetrics.flags` bit 3: `DISPLAY_IS_PRIMARY` came from the system rather than being unknown.
+pub const DISPLAY_HAS_PRIMARY: u32 = 8u32
+/// `DisplayMetrics.flags` bit 4: `visible` is a real system work area rather than a copy of `frame`.
+pub const DISPLAY_HAS_WORK_AREA: u32 = 16u32
 
 /// Bounds, usable work area, safe-area insets, notch ear widths, backing scale, and flags
 /// matching `UiDisplayMetrics` in `ui_host_abi.h`: 64 bytes, align 16.
@@ -48,6 +53,12 @@ pub fn DisplayMetrics.has_notch(m: ui.DisplayMetrics) -> bool { (m.flags & ui.DI
 pub fn DisplayMetrics.is_primary(m: ui.DisplayMetrics) -> bool { (m.flags & ui.DISPLAY_IS_PRIMARY) != 0u32 }
 
 pub fn DisplayMetrics.top_left_origin(m: ui.DisplayMetrics) -> bool { (m.flags & ui.DISPLAY_TOP_LEFT_ORIGIN) != 0u32 }
+
+// FORK PATCH: #4
+pub fn DisplayMetrics.has_primary(m: ui.DisplayMetrics) -> bool { (m.flags & ui.DISPLAY_HAS_PRIMARY) != 0u32 }
+
+// FORK PATCH: #4
+pub fn DisplayMetrics.has_work_area(m: ui.DisplayMetrics) -> bool { (m.flags & ui.DISPLAY_HAS_WORK_AREA) != 0u32 }
 
 pub fn DisplayMetrics.frame_rect(m: ui.DisplayMetrics) -> ui.Rect {
     let a = std.simd.f32x4.to_array(m.frame)

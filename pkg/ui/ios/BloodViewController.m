@@ -90,6 +90,10 @@ uint64_t blood_ui_font_metrics(uint64_t h, float size_pt, uint64_t face, float *
 }
 
 uint64_t blood_ui_toggle_fullscreen(uint64_t h) { (void)h; return 0; }
+// FORK PATCH: #4: multi-display enumeration and targeted fullscreen are Linux-only for now.
+uint64_t blood_ui_displays(uint64_t h, UiDisplayMetrics *out, uint64_t out_cap) { (void)h; (void)out; (void)out_cap; return 0; }
+uint64_t blood_ui_display_name(uint64_t h, uint64_t display_index, uint8_t *out, uint64_t out_cap) { (void)h; (void)display_index; (void)out; (void)out_cap; return 0; }
+uint64_t blood_ui_set_fullscreen_on(uint64_t h, uint64_t enable, uint64_t display_index) { (void)h; (void)enable; (void)display_index; return 0; }
 
 uint64_t blood_ui_present_frame(uint64_t h, const QuadInst *q, uint64_t nq, const TriInst *tri, uint64_t nt,
     const IconRun *icons, uint64_t ni, const TextRun *runs, uint64_t nr, const uint8_t *bytes, uint64_t nb,
