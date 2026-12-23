@@ -437,6 +437,8 @@ pub struct Style {
     snap_children: bool = false
     /// Draw keyboard focus around this shape instead of the larger action box.
     focus_for: ui.Id = ui.NO_KEY
+    /// Optional ink of the keyboard focus ring around this shape; `.None` is the theme's text at 80%.
+    focus_ink: Option<ui.Color> = Option.None
     enter_dy: f32 = 0.0
     vibrancy: bool = false
     /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
