@@ -12,10 +12,14 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
+| 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `3f8d4c91` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
 
 ## Details
 
-No patches yet. First candidates, from the ShareX Blood plan: secondary
+1. Test: `the Linux host compiles without inline assembly, as a fetched ui dependency does` in
+   `pkg/ui/linux_shell_tests.blood`. Windows has a separate report, anomalyco/blood#214, not patched here.
+
+Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
 
 Drop a patch when an upstream release has it. Drop the fork when none is left.
