@@ -167,6 +167,7 @@ extern uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text_ptr, u
 extern uint64_t blood_ui_set_ime_cursor(uint64_t host, const ImeCursor *cursor_ptr, uint64_t cursor_len);
 extern uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
 extern uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
+extern uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
 extern uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind);
 extern uint64_t blood_ui_rearm_fd(uint64_t watch);
 extern uint64_t blood_ui_unwatch_fd(uint64_t watch);

@@ -1,0 +1,85 @@
+/// File drops: the `text/uri-list` a host delivers, decoded into local paths.
+namespace ui
+
+priv const FILE_DROP_CAP: u64 = 65536
+
+/// Takes the URI list of the latest drop on `host`; empty when there is none.
+pub fn take_file_drop(host: u64) -> str needs { ui.WindowHost } {
+    if host == 0 { return "" }
+    provide { Arena } {
+        let out: [u8] = std.slice.new<u8>(FILE_DROP_CAP, 0)
+        let n = ui.WindowHost.file_drop(host, mut out)
+        if n == 0 || n > FILE_DROP_CAP {
+            ""
+        } else {
+            // The host escapes every non-ASCII byte, so this decodes exactly.
+            std.text.from_utf8_lossy(out[0..n])
+        }
+    }
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - 48u8) }
+    if b >= 'a' && b <= 'f' { return .Some(b - 87u8) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 55u8) }
+    .None
+}
+
+/// Decodes one URI-list line, `uris[from..to]`, into a local path.
+priv fn local_path(uris: str, from: u64, to: u64) -> Option<std.path.OsPath> {
+    let n = to - from
+    if n < 6 || uris.byte(from) != 'f' || uris.byte(from + 1) != 'i' || uris.byte(from + 2) != 'l'
+        || uris.byte(from + 3) != 'e' || uris.byte(from + 4) != ':' || uris.byte(from + 5) != '/' {
+        return .None
+    }
+    // `file:/path`, `file:///path` and `file://localhost/path` are local; any other host is not.
+    let start = from + 5
+    if n > 6 && uris.byte(from + 6) == '/' {
+        let slash = from + 7
+        while slash < to && uris.byte(slash) != '/' { slash += 1 }
+        if slash == to { return .None }
+        if slash != from + 7 {
+            let localhost = "localhost"
+            if slash - (from + 7) != localhost.len { return .None }
+            for k in 0..localhost.len {
+                if uris.byte(from + 7 + k) != localhost.byte(k) { return .None }
+            }
+        }
+        start = slash
+    }
+    let out: Vec<u8> = []
+    let i = start
+    while i < to {
+        let b = uris.byte(i)
+        if b == '%' {
+            if i + 2 >= to { return .None }
+            let .Some(hi) = hex_value(uris.byte(i + 1)) else { return .None }
+            let .Some(lo) = hex_value(uris.byte(i + 2)) else { return .None }
+            let v = hi * 16u8 + lo
+            if v == 0 { return .None }
+            out.push(v)
+            i += 3
+        } else {
+            if b == 0 { return .None }
+            out.push(b)
+            i += 1
+        }
+    }
+    .Some(std.path.OsPath.from_bytes(out.view_of()))
+}
+
+/// The local files named by a `text/uri-list`, in order, with their exact bytes (a path need not
+/// be UTF-8). Comments, remote hosts, other schemes and malformed lines are skipped.
+pub fn dropped_paths(uris: str) -> Vec<std.path.OsPath> {
+    let paths: Vec<std.path.OsPath> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= uris.len {
+        if i == uris.len || uris.byte(i) == '\n' || uris.byte(i) == '\r' {
+            if i > from && local_path(uris, from, i) is .Some(path) { paths.push(move path) }
+            from = i + 1
+        }
+        i += 1
+    }
+    paths
+}

@@ -34,6 +34,8 @@ static inline bool ui_inbox_is_never_drop(uint32_t kind) {
         case UI_EV_KEY_UP:
         case UI_EV_COMMIT:
         case UI_EV_REOPEN:
+        case UI_EV_FILE_LEAVE:
+        case UI_EV_FILE_DROP:
         case UI_INBOX_EV_QUIT:
             return true;
         default:
@@ -51,12 +53,15 @@ static inline uint32_t ui_inbox_evict_rank(HostEvent ev) {
         case UI_INBOX_EV_QUIT:
         case UI_INBOX_EV_RESIZE:
         case UI_EV_REOPEN:
+        case UI_EV_FILE_LEAVE:
+        case UI_EV_FILE_DROP:
             return 0u;
         case UI_EV_PREEDIT:
             return ev.mods == 0u ? 0u : 1u;
         case UI_INBOX_EV_TICK:
         case UI_INBOX_EV_MOVE:
         case UI_INBOX_EV_SCROLL:
+        case UI_EV_FILE_HOVER:
             return 1u;
         case UI_INBOX_EV_KEY:
         case UI_INBOX_EV_TEXT:

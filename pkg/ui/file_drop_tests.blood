@@ -1,0 +1,115 @@
+/// File drops: URI decoding and delivery to the `on_input` node under the drag.
+namespace ui
+
+priv fn names(uris: str) -> str {
+    let out: str = ""
+    for p in ui.dropped_paths(uris) {
+        out.push(p.to_str_lossy())
+        out.push("|")
+    }
+    out
+}
+
+test "dropped_paths decodes local file URIs and skips everything else" {
+    assert names("file:///tmp/a%20b.txt\r\nfile://localhost/tmp/c\r\nfile:/tmp/d\r\n") == "/tmp/a b.txt|/tmp/c|/tmp/d|"
+    assert names("# comment\r\n\r\nhttp://example.test/x\r\nfile://otherhost/share/x\r\nfile://\r\nfile:relative\r\n/tmp/bare\r\n") == ""
+    assert names("file:///tmp/bad%2\nfile:///tmp/bad%zz\nfile:///tmp/nul%00x\nfile:///tmp/ok%23%3F%25") == "/tmp/ok#?%|"
+    assert names("") == ""
+}
+
+test "dropped_paths keeps bytes that are not UTF-8" {
+    let paths = ui.dropped_paths("file:///tmp/%FF%c3%a9\r\n")
+    assert paths.len() == 1
+    let raw = paths[0].view_of()
+    assert raw.len == 8
+    assert raw[5] == 255 && raw[6] == 195 && raw[7] == 169
+}
+
+test "file host events decode into the matching input" {
+    let at = ui.engine.HostEvent { kind: ui.engine.EV_FILE_HOVER, mods: 0, a: 160, b: 320, t_ns: 1 }
+    assert at.input(0.0, 0.0) is .Some(ui.Input.FileHover { x, y }) && x == 10.0 && y == 20.0
+    let gone = ui.engine.HostEvent { kind: ui.engine.EV_FILE_LEAVE, mods: 0, a: 0, b: 0, t_ns: 1 }
+    assert gone.input(0.0, 0.0) is .Some(ui.Input.FileLeave)
+    let drop = ui.engine.HostEvent { kind: ui.engine.EV_FILE_DROP, mods: 0, a: 160, b: 320, t_ns: 1 }
+    assert drop.input(0.0, 0.0) is .None
+    assert drop.drop_input("file:///x") is .Some(ui.Input.FileDrop { x, .. }) && x == 10.0
+    assert drop.drop_input("") is .Some(ui.Input.FileLeave)
+}
+
+priv struct DropApp {
+    log: Vec<str> = []
+}
+
+priv fn drop_entry(slot: str, e: ui.InputEvent) -> ui.Reply<str> {
+    let what = match e.kind {
+        .FileHover => "hover"
+        .FileLeave => "leave"
+        .FileDrop { .. } => "drop"
+        _ => return .Pass
+    }
+    let line = slot.clone()
+    line.push(" ")
+    line.push(what)
+    if e.kind is .FileDrop { uris } {
+        line.push(" ")
+        line.push(uris)
+    }
+    .Send(line)
+}
+
+priv fn drop_draw(s: DropApp, mut v: ui.View<str>) {
+    v.col("root", ui.Box { w: .Fixed(300.0), h: .Fixed(200.0) }, |mut v| {
+        v.col("a", ui.Box { w: .Fixed(200.0), h: .Fixed(50.0) }, |mut v| {
+            v.text("t", "A", ui.StyleId.none())
+        })
+        v.on_input(|move e| drop_entry("a", e))
+        v.col("b", ui.Box { w: .Fixed(200.0), h: .Fixed(50.0) }, |mut v| {
+            v.button_box("in", "B", .Fixed(100.0), .Fixed(30.0), ui.StyleId.none(), "click")
+        })
+        v.on_input(|move e| drop_entry("b", e))
+    })
+}
+
+priv fn drop_on(mut s: DropApp, move msg: str, move cmds: ui.Cmds<str>) -> ui.Cmds<str> {
+    s.log.push(msg.clone())
+    cmds
+}
+
+priv fn took(mut app: DropApp) -> str {
+    let out: str = ""
+    for line in app.log {
+        out.push(line)
+        out.push(";")
+    }
+    app.log.clear()
+    out
+}
+
+test "file drags reach the on_input node under them and leave the one they moved off" {
+    let sh = ui.Window.headless(.Dark)
+    let app = DropApp {}
+    let w = ui.Scene.open<str>(64u64, 300.0, 200.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, drop_draw)
+
+    w.input_with(mut app, .FileHover { x: 10.0, y: 10.0 }, drop_draw, drop_on)
+    assert took(mut app) == "a hover;"
+    // Over a child control: the handler around it still hears the drag, after `a` hears it left.
+    w.input_with(mut app, .FileHover { x: 10.0, y: 60.0 }, drop_draw, drop_on)
+    assert took(mut app) == "a leave;b hover;"
+    w.input_with(mut app, .FileHover { x: 250.0, y: 150.0 }, drop_draw, drop_on)
+    assert took(mut app) == "b leave;"
+    w.input_with(mut app, .FileHover { x: 10.0, y: 10.0 }, drop_draw, drop_on)
+    w.input_with(mut app, .FileLeave, drop_draw, drop_on)
+    assert took(mut app) == "a hover;a leave;"
+    w.input_with(mut app, .FileLeave, drop_draw, drop_on)
+    assert took(mut app) == ""
+
+    w.input_with(mut app, .FileDrop { x: 10.0, y: 60.0, uris: "file:///x" }, drop_draw, drop_on)
+    assert took(mut app) == "b drop file:///x;"
+    w.input_with(mut app, .FileHover { x: 10.0, y: 10.0 }, drop_draw, drop_on)
+    w.input_with(mut app, .FileDrop { x: 10.0, y: 60.0, uris: "file:///y" }, drop_draw, drop_on)
+    assert took(mut app) == "a hover;a leave;b drop file:///y;"
+    w.input_with(mut app, .FileDrop { x: 250.0, y: 150.0, uris: "file:///z" }, drop_draw, drop_on)
+    assert took(mut app) == ""
+}
