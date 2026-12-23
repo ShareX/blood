@@ -5048,3 +5048,85 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+
+test "multi-display Wayland helpers compute fractional xdg-output scale, names, and survive hotplug removal" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cflags = match pkg_flags("--cflags")? { Option.Some { value } => value, Option.None => return }
+        let libs = match pkg_flags("--libs")? { Option.Some { value } => value, Option.None => return }
+        let td = std.r#test.TempDir.with_prefix("ui_linux_displays")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath: str = td.join("displays.c")?
+        let bpath: str = td.join("displays.bin")?
+        let src: str = r#"#include "pkg/ui/linux/shell_linux.c"
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+int main(void) {
+    LinuxShell s;
+    memset(&s, 0, sizeof(s));
+    s.out_n = 2u;
+    // Output 0: DP-1, 1920x1080 at scale 1 (no xdg-output yet).
+    s.wl_out[0] = (struct wl_output *)(uintptr_t)0x100u;
+    s.out_x[0] = 0; s.out_y[0] = 0;
+    s.out_w_px[0] = 1920; s.out_h_px[0] = 1080; s.out_scale[0] = 1;
+    memcpy(s.out_connector[0], "DP-1", 5);
+    // Output 1: HDMI-A-1, 2560x1440 at fractional 1.5x via xdg-output logical size.
+    s.wl_out[1] = (struct wl_output *)(uintptr_t)0x200u;
+    s.out_w_px[1] = 2560; s.out_h_px[1] = 1440; s.out_scale[1] = 2;
+    s.out_has_log[1] = true;
+    s.out_log_x[1] = 1920; s.out_log_y[1] = 0;
+    s.out_log_w[1] = 1707; s.out_log_h[1] = 960;
+    memcpy(s.out_connector[1], "HDMI-A-1", 9);
+
+    if (wayland_list_displays(&s, NULL, 0u) != 2u) return 1;
+    UiDisplayMetrics ds[2];
+    if (wayland_list_displays(&s, ds, 2u) != 2u) return 2;
+    if (ds[0].scale != 1.0f || ds[0].frame[2] != 1920.0f || ds[0].frame[3] != 1080.0f) return 3;
+    if (ds[0].flags != UI_DISPLAY_TOP_LEFT_ORIGIN) return 4;
+    float exp_sc = 2560.0f / 1707.0f;
+    if (fabsf(ds[1].scale - exp_sc) > 0.001f || ds[1].frame[0] != 1920.0f || ds[1].frame[2] != 1707.0f) return 5;
+    if ((ds[1].flags & (UI_DISPLAY_HAS_PRIMARY | UI_DISPLAY_HAS_WORK_AREA)) != 0u) return 6;
+
+    uint8_t buf[32];
+    if (wayland_display_name(&s, 0u, buf, sizeof(buf)) != 4u || memcmp(buf, "DP-1", 4) != 0) return 7;
+    if (wayland_display_name(&s, 1u, buf, sizeof(buf)) != 8u || memcmp(buf, "HDMI-A-1", 8) != 0) return 8;
+    if (wayland_display_name(&s, 1u, buf, 4u) != 0u) return 9;
+    if (wayland_display_name(&s, 2u, buf, sizeof(buf)) != 0u) return 10;
+
+    // Simulate rotated 90-degree output (transform = 1) with fractional scale 1.25.
+    s.out_w_px[1] = 1600; s.out_h_px[1] = 2000;
+    s.out_log_w[1] = 1600; s.out_log_h[1] = 1280;
+    s.out_transform[1] = 1;
+    if (wayland_list_displays(&s, ds, 2u) != 2u) return 11;
+    if (fabsf(ds[1].scale - 1.25f) > 0.001f) return 12;
+
+    // Simulate hotplug removal of output 0: list compacts cleanly and old index 1 fails safely.
+    s.wl_out[0] = NULL;
+    s.out_w_px[0] = 0; s.out_h_px[0] = 0; s.out_has_log[0] = false;
+    s.out_connector[0][0] = '\0';
+    if (wayland_list_displays(&s, ds, 2u) != 1u) return 13;
+    if (wayland_display_name(&s, 0u, buf, sizeof(buf)) != 8u || memcmp(buf, "HDMI-A-1", 8) != 0) return 14;
+    if (wayland_display_name(&s, 1u, buf, sizeof(buf)) != 0u) return 15;
+    if (wayland_set_fullscreen_on(&s, true, 1u) != 0u) return 16;
+    if (wayland_set_fullscreen_on(&s, true, 99u) != 0u) return 17;
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror", "-DUI_LINUX_HAS_WGPU=0", "-I.", "-Ipkg/ui", "-Ipkg/ui/linux", "-Ipkg/ui/linux/third_party", "-Ipkg/ui/mac"]
+        for f in cflags { argv.push(f.clone()) }
+        argv.push(cpath)
+        argv.push("pkg/ui/linux/protocols_linux.c")
+        argv.push("pkg/ui/linux/wgpu_linux.c")
+        argv.push("pkg/ui/linux/text_linux.c")
+        argv.push("pkg/ui/linux/a11y_linux.c")
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-o", bpath.clone()] { argv.push(a.clone()) }
+        let built = run(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run([bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}

@@ -2370,6 +2370,28 @@ uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint6
 uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
     return blood_linux_window_display(host, out, out_cap);
 }
+// FORK PATCH: #4: multi-display enumeration, connector names, and per-display fullscreen.
+uint64_t blood_ui_displays(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || (out_cap > 0u && !out)) return 0u;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_list_displays(s, out, out_cap);
+    if (s->kind == UI_SURFACE_XCB) return x11_list_displays(s, out, out_cap);
+    return 0u;
+}
+uint64_t blood_ui_display_name(uint64_t host, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || !out || out_cap == 0u) return 0u;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_display_name(s, display_index, out, out_cap);
+    if (s->kind == UI_SURFACE_XCB) return x11_display_name(s, display_index, out, out_cap);
+    return 0u;
+}
+uint64_t blood_ui_set_fullscreen_on(uint64_t host, uint64_t enable, uint64_t display_index) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_fullscreen_on(s, enable != 0u, display_index);
+    if (s->kind == UI_SURFACE_XCB) return x11_set_fullscreen_on(s, enable != 0u, display_index);
+    return 0u;
+}
 
 uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     BORROW_SHELL(s, host);
@@ -2790,6 +2812,16 @@ uint64_t blood_ui_display_at_pointer(uint64_t host, UiDisplayMetrics *out, uint6
 }
 uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
     return blood_linux_window_display(host, out, out_cap);
+}
+// FORK PATCH: #4: headless Linux stubs.
+uint64_t blood_ui_displays(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+    (void)host; (void)out; (void)out_cap; errno = ENOSYS; return 0u;
+}
+uint64_t blood_ui_display_name(uint64_t host, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
+    (void)host; (void)display_index; (void)out; (void)out_cap; errno = ENOSYS; return 0u;
+}
+uint64_t blood_ui_set_fullscreen_on(uint64_t host, uint64_t enable, uint64_t display_index) {
+    (void)host; (void)enable; (void)display_index; errno = ENOSYS; return 0u;
 }
 uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     (void)host; (void)scale_milli; errno = ENOSYS; return 0u;
