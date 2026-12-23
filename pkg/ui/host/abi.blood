@@ -499,6 +499,9 @@ pub extern service WindowHost {
     fn set_ime_cursor(host: u64, cursor: [ui.ImeCursor]) -> u64 = "blood_ui_set_ime_cursor"
     fn ime_preedit(host: u64, mut out: [u8]) -> u64 = "blood_ui_ime_preedit"
     fn ime_commit(host: u64, mut out: [u8]) -> u64 = "blood_ui_ime_commit"
+    /// Takes the ASCII `text/uri-list` of the latest file drop (`EV_FILE_DROP`); returns `0` when
+    /// there is none, `out` is too small, or the host has no file drops.
+    fn file_drop(host: u64, mut out: [u8]) -> u64 = "blood_ui_file_drop"
 
     // --- FD/socket wake (macOS GCD dispatch source, Linux poll; returns 0 when unsupported) ---
     fn watch_fd(host: u64, fd: i32, event_kind: u32) -> u64 = "blood_ui_watch_fd"
@@ -544,7 +547,7 @@ priv fn host_abi_c_protos() -> str {
 }
 
 /// `ui_host_abi_gen.h`: the C declarations for `DisplayMetrics`, `A11yNode`, `ImeCursor`, and
-/// the 59 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
+/// the 60 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
 /// `window_host_tests.blood` verifies the checked-in header matches this output byte-for-byte.
 pub fn host_abi_c_header() -> str {
     let dm: Option<ui.DisplayMetrics> = .None

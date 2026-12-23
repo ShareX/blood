@@ -1694,6 +1694,13 @@ pub enum InputKind {
     Focus
     /// This node lost keyboard focus.
     Blur
+    /// Files are being dragged over this node (`x`, `y` as for `Move`). Only the innermost
+    /// `on_input` node under the pointer hears it; the reply only matters when it sends.
+    FileHover
+    /// The file drag moved off this node, left the window, or was abandoned.
+    FileLeave
+    /// Files were dropped on this node; decode `uris` with `ui.dropped_paths`.
+    FileDrop { uris: str }
 }
 
 /// Snapshot of one input event delivered to `View.on_input`.
