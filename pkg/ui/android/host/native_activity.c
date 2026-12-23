@@ -1289,6 +1289,20 @@ BLOOD_ANDROID_EXPORT uint64_t blood_ui_toggle_fullscreen(uint64_t host) {
     return 0uLL;
 }
 
+// FORK PATCH: #4: multi-display enumeration and targeted fullscreen are Linux-only for now.
+BLOOD_ANDROID_EXPORT uint64_t blood_ui_displays(uint64_t host, DisplayMetrics *out, uint64_t out_cap) {
+    (void)host; (void)out; (void)out_cap;
+    return 0uLL;
+}
+BLOOD_ANDROID_EXPORT uint64_t blood_ui_display_name(uint64_t host, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
+    (void)host; (void)display_index; (void)out; (void)out_cap;
+    return 0uLL;
+}
+BLOOD_ANDROID_EXPORT uint64_t blood_ui_set_fullscreen_on(uint64_t host, uint64_t enable, uint64_t display_index) {
+    (void)host; (void)enable; (void)display_index;
+    return 0uLL;
+}
+
 BLOOD_ANDROID_EXPORT uint64_t blood_ui_present_frame(
     uint64_t host,
     const QuadInst *quads_ptr,
