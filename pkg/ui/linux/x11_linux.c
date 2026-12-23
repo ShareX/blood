@@ -1819,24 +1819,178 @@ UI_LINUX_INTERNAL void x11_set_title(LinuxShell *s) {
     xcb_flush(s->xcb);
 }
 
-UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s) {
-    if (!s->xcb) return 0;
-    // _NET_WM_STATE_TOGGLE (2) of the fullscreen state, sent to the root as the EWMH asks.
+// FORK PATCH: #4: send explicit _NET_WM_STATE action (0=remove, 1=add, 2=toggle).
+static uint64_t x11_send_fullscreen(LinuxShell *s, uint32_t action) {
+    if (!s->xcb || xcb_connection_has_error(s->xcb) || !s->xwin) return 0u;
     xcb_client_message_event_t cm;
     memset(&cm, 0, sizeof(cm));
     cm.response_type = XCB_CLIENT_MESSAGE;
     cm.format = 32;
     cm.window = s->xwin;
     cm.type = s->net_state;
-    cm.data.data32[0] = 2;
+    cm.data.data32[0] = action;
     cm.data.data32[1] = s->net_full;
     cm.data.data32[3] = 1;
     xcb_send_event(s->xcb, 0, s->xroot,
                    XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
                    (const char *)&cm);
     xcb_flush(s->xcb);
+    return 1u;
+}
+
+UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s) {
+    if (!x11_send_fullscreen(s, 2u)) return 0u;
     s->fullscreen = !s->fullscreen;
-    return 1;
+    return 1u;
+}
+
+static bool x11_read_workarea(LinuxShell *s, int32_t fx, int32_t fy, int32_t fw, int32_t fh,
+                              int32_t *vx, int32_t *vy, int32_t *vw, int32_t *vh) {
+    *vx = fx; *vy = fy; *vw = fw; *vh = fh;
+    if (s->net_workarea == XCB_ATOM_NONE) return false;
+    bool has_wa = false;
+    xcb_get_property_reply_t *wr = xcb_get_property_reply(
+        s->xcb, xcb_get_property(s->xcb, 0, s->xroot, s->net_workarea, XCB_ATOM_CARDINAL, 0, 4), NULL);
+    if (wr && xcb_get_property_value_length(wr) >= 16) {
+        const uint32_t *wa = (const uint32_t *)xcb_get_property_value(wr);
+        int64_t wx0 = (int64_t)wa[0], wy0 = (int64_t)wa[1];
+        int64_t wx1 = wx0 + (int64_t)wa[2], wy1 = wy0 + (int64_t)wa[3];
+        int64_t fx0 = (int64_t)fx, fy0 = (int64_t)fy;
+        int64_t fx1 = fx0 + (int64_t)fw, fy1 = fy0 + (int64_t)fh;
+        int64_t ix0 = wx0 > fx0 ? wx0 : fx0;
+        int64_t iy0 = wy0 > fy0 ? wy0 : fy0;
+        int64_t ix1 = wx1 < fx1 ? wx1 : fx1;
+        int64_t iy1 = wy1 < fy1 ? wy1 : fy1;
+        if (ix1 > ix0 && iy1 > iy0) {
+            *vx = (int32_t)ix0; *vy = (int32_t)iy0; *vw = (int32_t)(ix1 - ix0); *vh = (int32_t)(iy1 - iy0);
+            has_wa = true;
+        }
+    }
+    free(wr);
+    return has_wa;
+}
+
+typedef struct X11MonInfo {
+    int32_t x, y, w, h;
+    bool has_primary;
+    bool is_primary;
+    char name[MAX_OUTPUT_NAME];
+} X11MonInfo;
+
+static uint64_t x11_query_monitors(LinuxShell *s, X11MonInfo *out, uint64_t out_cap) {
+    if (!s || !s->xcb || xcb_connection_has_error(s->xcb)) return 0u;
+#if UI_LINUX_HAS_XRANDR
+    xcb_randr_get_screen_resources_current_reply_t *sr = xcb_randr_get_screen_resources_current_reply(
+        s->xcb, xcb_randr_get_screen_resources_current(s->xcb, s->xroot), NULL);
+    if (!sr) return 0u;
+    xcb_randr_output_t prim_out = 0;
+    xcb_randr_get_output_primary_reply_t *pr = xcb_randr_get_output_primary_reply(
+        s->xcb, xcb_randr_get_output_primary(s->xcb, s->xroot), NULL);
+    if (pr) { prim_out = pr->output; free(pr); }
+    xcb_randr_crtc_t *crtcs = xcb_randr_get_screen_resources_current_crtcs(sr);
+    int nc = xcb_randr_get_screen_resources_current_crtcs_length(sr);
+    uint64_t count = 0u;
+    for (int i = 0; i < nc; i++) {
+        xcb_randr_get_crtc_info_reply_t *ci = xcb_randr_get_crtc_info_reply(
+            s->xcb, xcb_randr_get_crtc_info(s->xcb, crtcs[i], sr->config_timestamp), NULL);
+        if (!ci) continue;
+        if (ci->width > 0 && ci->height > 0) {
+            if (out && count < out_cap) {
+                X11MonInfo *m = &out[count];
+                memset(m, 0, sizeof(*m));
+                m->x = ci->x;
+                m->y = ci->y;
+                m->w = (int32_t)ci->width;
+                m->h = (int32_t)ci->height;
+                m->has_primary = (prim_out != 0);
+                xcb_randr_output_t *outs = xcb_randr_get_crtc_info_outputs(ci);
+                int no = xcb_randr_get_crtc_info_outputs_length(ci);
+                for (int j = 0; j < no; j++) {
+                    if (prim_out != 0 && outs[j] == prim_out) m->is_primary = true;
+                }
+                if (no > 0) {
+                    xcb_randr_get_output_info_reply_t *oi = xcb_randr_get_output_info_reply(
+                        s->xcb, xcb_randr_get_output_info(s->xcb, outs[0], sr->config_timestamp), NULL);
+                    if (oi) {
+                        const uint8_t *oname = xcb_randr_get_output_info_name(oi);
+                        int onlen = xcb_randr_get_output_info_name_length(oi);
+                        if (oname && onlen > 0) {
+                            size_t cp = (size_t)onlen >= MAX_OUTPUT_NAME ? MAX_OUTPUT_NAME - 1u : (size_t)onlen;
+                            memcpy(m->name, oname, cp);
+                            m->name[cp] = '\0';
+                        }
+                        free(oi);
+                    }
+                }
+            }
+            count++;
+        }
+        free(ci);
+    }
+    free(sr);
+    return count;
+#else
+    (void)out; (void)out_cap;
+    return 0u;
+#endif
+}
+
+UI_LINUX_INTERNAL uint64_t x11_list_displays(LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap) {
+    if (!s || (out_cap > 0u && !out)) return 0u;
+    X11MonInfo mons[MAX_OUTPUTS];
+    uint64_t total = x11_query_monitors(s, mons, MAX_OUTPUTS);
+    uint64_t copy_n = total < MAX_OUTPUTS ? total : MAX_OUTPUTS;
+    if (copy_n > out_cap) copy_n = out_cap;
+    float sc = s->scale > 0.0f ? s->scale : 1.0f;
+    for (uint64_t i = 0u; i < copy_n; i++) {
+        int32_t vx = mons[i].x, vy = mons[i].y, vw = mons[i].w, vh = mons[i].h;
+        bool has_wa = x11_read_workarea(s, mons[i].x, mons[i].y, mons[i].w, mons[i].h, &vx, &vy, &vw, &vh);
+        memset(&out[i], 0, sizeof(out[i]));
+        out[i].frame = (blood_f32x4){ (float)mons[i].x / sc, (float)mons[i].y / sc, (float)mons[i].w / sc, (float)mons[i].h / sc };
+        out[i].visible = (blood_f32x4){ (float)vx / sc, (float)vy / sc, (float)vw / sc, (float)vh / sc };
+        out[i].safe_insets = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
+        out[i].scale = sc;
+        out[i].flags = UI_DISPLAY_TOP_LEFT_ORIGIN
+                     | (mons[i].has_primary ? UI_DISPLAY_HAS_PRIMARY : 0u)
+                     | (mons[i].is_primary ? UI_DISPLAY_IS_PRIMARY : 0u)
+                     | (has_wa ? UI_DISPLAY_HAS_WORK_AREA : 0u);
+    }
+    return total;
+}
+
+UI_LINUX_INTERNAL uint64_t x11_display_name(LinuxShell *s, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
+    if (!s || !out || out_cap == 0u || display_index >= MAX_OUTPUTS) return 0u;
+    X11MonInfo mons[MAX_OUTPUTS];
+    uint64_t total = x11_query_monitors(s, mons, MAX_OUTPUTS);
+    if (display_index >= total || display_index >= MAX_OUTPUTS) return 0u;
+    size_t len = strlen(mons[display_index].name);
+    if (len == 0u || (uint64_t)len > out_cap) return 0u;
+    memcpy(out, mons[display_index].name, len);
+    return (uint64_t)len;
+}
+
+UI_LINUX_INTERNAL uint64_t x11_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index) {
+    if (!s || !s->xcb || xcb_connection_has_error(s->xcb) || !s->xwin) return 0u;
+    if (!enable) {
+        if (!x11_send_fullscreen(s, 0u)) return 0u;
+        s->fullscreen = false;
+        return 1u;
+    }
+    if (display_index >= MAX_OUTPUTS) return 0u;
+    X11MonInfo mons[MAX_OUTPUTS];
+    uint64_t total = x11_query_monitors(s, mons, MAX_OUTPUTS);
+    if (display_index >= total || display_index >= MAX_OUTPUTS) return 0u;
+    const X11MonInfo *m = &mons[display_index];
+    if (s->fullscreen) (void)x11_send_fullscreen(s, 0u);
+    uint32_t vals[4] = { (uint32_t)m->x, (uint32_t)m->y, (uint32_t)m->w, (uint32_t)m->h };
+    xcb_configure_window(s->xcb, s->xwin,
+                         XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
+                         XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT,
+                         vals);
+    xcb_flush(s->xcb);
+    if (!x11_send_fullscreen(s, 1u)) return 0u;
+    s->fullscreen = true;
+    return 1u;
 }
 
 // Core X11 "cursor" font glyph indices (<X11/cursorfont.h> XC_*; mask is glyph + 1),
@@ -1936,72 +2090,32 @@ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDi
     }
     int32_t fx = 0, fy = 0;
     int32_t fw = (int32_t)s->xscr_w, fh = (int32_t)s->xscr_h;
-    bool primary = true;
-    (void)px; (void)py;
-#if UI_LINUX_HAS_XRANDR
-    xcb_randr_get_screen_resources_current_reply_t *sr = xcb_randr_get_screen_resources_current_reply(
-        s->xcb, xcb_randr_get_screen_resources_current(s->xcb, s->xroot), NULL);
-    if (sr) {
-        xcb_randr_output_t prim_out = 0;
-        xcb_randr_get_output_primary_reply_t *pr = xcb_randr_get_output_primary_reply(
-            s->xcb, xcb_randr_get_output_primary(s->xcb, s->xroot), NULL);
-        if (pr) { prim_out = pr->output; free(pr); }
-        xcb_randr_crtc_t *crtcs = xcb_randr_get_screen_resources_current_crtcs(sr);
-        int nc = xcb_randr_get_screen_resources_current_crtcs_length(sr);
-        bool matched = false;
-        for (int i = 0; i < nc; i++) {
-            xcb_randr_get_crtc_info_reply_t *ci = xcb_randr_get_crtc_info_reply(
-                s->xcb, xcb_randr_get_crtc_info(s->xcb, crtcs[i], sr->config_timestamp), NULL);
-            if (!ci) continue;
-            if (ci->width > 0 && ci->height > 0 &&
-                px >= ci->x && px < (int32_t)ci->x + (int32_t)ci->width &&
-                py >= ci->y && py < (int32_t)ci->y + (int32_t)ci->height) {
-                fx = ci->x;
-                fy = ci->y;
-                fw = (int32_t)ci->width;
-                fh = (int32_t)ci->height;
-                primary = false;
-                xcb_randr_output_t *outs = xcb_randr_get_crtc_info_outputs(ci);
-                int no = xcb_randr_get_crtc_info_outputs_length(ci);
-                for (int j = 0; j < no; j++) {
-                    if (prim_out != 0 && outs[j] == prim_out) { primary = true; break; }
-                }
-                if (prim_out == 0 && i == 0) primary = true;
-                matched = true;
-            }
-            free(ci);
-            if (matched) break;
+    bool has_primary = false;
+    bool primary = false;
+    X11MonInfo mons[MAX_OUTPUTS];
+    uint64_t total = x11_query_monitors(s, mons, MAX_OUTPUTS);
+    uint64_t lim = total < MAX_OUTPUTS ? total : MAX_OUTPUTS;
+    for (uint64_t i = 0u; i < lim; i++) {
+        if (px >= mons[i].x && px < mons[i].x + mons[i].w &&
+            py >= mons[i].y && py < mons[i].y + mons[i].h) {
+            fx = mons[i].x; fy = mons[i].y; fw = mons[i].w; fh = mons[i].h;
+            has_primary = mons[i].has_primary;
+            primary = mons[i].is_primary;
+            break;
         }
-        free(sr);
     }
-#endif
     int32_t vx = fx, vy = fy, vw = fw, vh = fh;
-    if (s->net_workarea != XCB_ATOM_NONE) {
-        xcb_get_property_reply_t *wr = xcb_get_property_reply(
-            s->xcb, xcb_get_property(s->xcb, 0, s->xroot, s->net_workarea, XCB_ATOM_CARDINAL, 0, 4), NULL);
-        if (wr && xcb_get_property_value_length(wr) >= 16) {
-            const uint32_t *wa = (const uint32_t *)xcb_get_property_value(wr);
-            int64_t wx0 = (int64_t)wa[0], wy0 = (int64_t)wa[1];
-            int64_t wx1 = wx0 + (int64_t)wa[2], wy1 = wy0 + (int64_t)wa[3];
-            int64_t fx0 = (int64_t)fx, fy0 = (int64_t)fy;
-            int64_t fx1 = fx0 + (int64_t)fw, fy1 = fy0 + (int64_t)fh;
-            int64_t ix0 = wx0 > fx0 ? wx0 : fx0;
-            int64_t iy0 = wy0 > fy0 ? wy0 : fy0;
-            int64_t ix1 = wx1 < fx1 ? wx1 : fx1;
-            int64_t iy1 = wy1 < fy1 ? wy1 : fy1;
-            if (ix1 > ix0 && iy1 > iy0) {
-                vx = (int32_t)ix0; vy = (int32_t)iy0; vw = (int32_t)(ix1 - ix0); vh = (int32_t)(iy1 - iy0);
-            }
-        }
-        free(wr);
-    }
+    bool has_wa = x11_read_workarea(s, fx, fy, fw, fh, &vx, &vy, &vw, &vh);
     float sc = s->scale > 0.0f ? s->scale : 1.0f;
     memset(out, 0, sizeof(*out));
     out->frame = (blood_f32x4){ (float)fx / sc, (float)fy / sc, (float)fw / sc, (float)fh / sc };
     out->visible = (blood_f32x4){ (float)vx / sc, (float)vy / sc, (float)vw / sc, (float)vh / sc };
     out->safe_insets = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
     out->scale = sc;
-    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN | (primary ? UI_DISPLAY_IS_PRIMARY : 0u);
+    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN
+               | (has_primary ? UI_DISPLAY_HAS_PRIMARY : 0u)
+               | (primary ? UI_DISPLAY_IS_PRIMARY : 0u)
+               | (has_wa ? UI_DISPLAY_HAS_WORK_AREA : 0u);
     return 1u;
 }
 

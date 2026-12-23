@@ -746,7 +746,63 @@ static void out_scale(void *d, struct wl_output *o, int32_t factor) {
         if (s->wl_out[i] == o) s->out_scale[i] = factor;
     }
 }
-static const struct wl_output_listener out_l = { .geometry = out_geometry, .mode = out_mode, .done = out_done, .scale = out_scale };
+// FORK PATCH: #4: wl_output v4 name/description and xdg-output logical size/position.
+static void copy_output_name(LinuxShell *s, uint32_t i, const char *name, bool force) {
+    if (!name || name[0] == '\0') return;
+    if (!force && s->out_connector[i][0] != '\0') return;
+    size_t len = strlen(name);
+    if (len >= MAX_OUTPUT_NAME) len = MAX_OUTPUT_NAME - 1u;
+    memcpy(s->out_connector[i], name, len);
+    s->out_connector[i][len] = '\0';
+}
+static void out_name_ev(void *d, struct wl_output *o, const char *name) {
+    LinuxShell *s = d;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (s->wl_out[i] == o) copy_output_name(s, i, name, true);
+    }
+}
+static void out_desc_ev(void *d, struct wl_output *o, const char *desc) { (void)d; (void)o; (void)desc; }
+static const struct wl_output_listener out_l = {
+    .geometry = out_geometry, .mode = out_mode, .done = out_done,
+    .scale = out_scale, .name = out_name_ev, .description = out_desc_ev,
+};
+
+static void xdg_out_pos(void *d, struct zxdg_output_v1 *xo, int32_t x, int32_t y) {
+    LinuxShell *s = d;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (s->xdg_out[i] == xo) { s->out_log_x[i] = x; s->out_log_y[i] = y; }
+    }
+}
+static void xdg_out_size(void *d, struct zxdg_output_v1 *xo, int32_t w, int32_t h) {
+    LinuxShell *s = d;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (s->xdg_out[i] == xo && w > 0 && h > 0) {
+            s->out_log_w[i] = w;
+            s->out_log_h[i] = h;
+            s->out_has_log[i] = true;
+        }
+    }
+}
+static void xdg_out_done(void *d, struct zxdg_output_v1 *xo) { (void)d; (void)xo; }
+static void xdg_out_name(void *d, struct zxdg_output_v1 *xo, const char *name) {
+    LinuxShell *s = d;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (s->xdg_out[i] == xo) copy_output_name(s, i, name, false);
+    }
+}
+static void xdg_out_desc(void *d, struct zxdg_output_v1 *xo, const char *desc) { (void)d; (void)xo; (void)desc; }
+static const struct zxdg_output_v1_listener xdg_out_l = {
+    .logical_position = xdg_out_pos, .logical_size = xdg_out_size, .done = xdg_out_done,
+    .name = xdg_out_name, .description = xdg_out_desc,
+};
+static void ensure_xdg_output(LinuxShell *s, uint32_t i) {
+    if (!s->xdg_out_mgr || !s->wl_out[i] || s->xdg_out[i]) return;
+    struct zxdg_output_v1 *xo = zxdg_output_manager_v1_get_xdg_output(s->xdg_out_mgr, s->wl_out[i]);
+    if (xo) {
+        s->xdg_out[i] = xo;
+        zxdg_output_v1_add_listener(xo, &xdg_out_l, s);
+    }
+}
 
 static void output_left(LinuxShell *s, uint32_t out) {
     s->out_shows[out] = false;
@@ -997,10 +1053,19 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
             wl_seat_add_listener(s->wl_seat, &seat_l, s);
             wl_clip_ensure_device(s);
         }
+    } else if (strcmp(iface, zxdg_output_manager_v1_interface.name) == 0 && !s->xdg_out_mgr) {
+        // FORK PATCH: #4: bind xdg-output manager for logical size (fractional scale).
+        uint32_t bind_ver = ver < 3u ? ver : 3u;
+        s->xdg_out_mgr = wl_registry_bind(reg, name, &zxdg_output_manager_v1_interface, bind_ver);
+        if (s->xdg_out_mgr) {
+            for (uint32_t i = 0; i < s->out_n; i++) ensure_xdg_output(s, i);
+        }
     } else if (strcmp(iface, wl_output_interface.name) == 0 && ver >= 2u) {
         uint32_t i = 0;
         while (i < s->out_n && s->wl_out[i]) i++;
-        struct wl_output *out = i < MAX_OUTPUTS ? wl_registry_bind(reg, name, &wl_output_interface, ver < 3u ? ver : 3u) : NULL;
+        // FORK PATCH: #4: bind wl_output up to version 4 for connector names.
+        uint32_t bind_ver = ver < 4u ? ver : 4u;
+        struct wl_output *out = i < MAX_OUTPUTS ? wl_registry_bind(reg, name, &wl_output_interface, bind_ver) : NULL;
         if (out) {
             if (i == s->out_n) s->out_n++;
             s->out_scale[i] = 1;
@@ -1008,10 +1073,19 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
             s->out_name[i] = name;
             s->wl_out[i] = out;
             wl_output_add_listener(out, &out_l, s);
+            ensure_xdg_output(s, i);
         }
     }
 }
 static void drop_output(LinuxShell *s, uint32_t i) {
+    // FORK PATCH: #4: tear down xdg-output before releasing wl_output.
+    if (s->xdg_out[i]) {
+        if (zxdg_output_v1_get_version(s->xdg_out[i]) >= ZXDG_OUTPUT_V1_DESTROY_SINCE_VERSION)
+            zxdg_output_v1_destroy(s->xdg_out[i]);
+        else
+            wl_proxy_destroy((struct wl_proxy *)s->xdg_out[i]);
+        s->xdg_out[i] = NULL;
+    }
     struct wl_output *out = s->wl_out[i];
     if (out && wl_output_get_version(out) >= WL_OUTPUT_RELEASE_SINCE_VERSION) wl_output_release(out);
     else if (out) wl_output_destroy(out);
@@ -1022,6 +1096,12 @@ static void drop_output(LinuxShell *s, uint32_t i) {
     s->out_h_px[i] = 0;
     s->out_scale[i] = 0;
     s->out_transform[i] = (int32_t)WL_OUTPUT_TRANSFORM_NORMAL;
+    s->out_log_x[i] = 0;
+    s->out_log_y[i] = 0;
+    s->out_log_w[i] = 0;
+    s->out_log_h[i] = 0;
+    s->out_has_log[i] = false;
+    s->out_connector[i][0] = '\0';
     s->out_name[i] = 0u;
     s->out_shows[i] = false;
 }
@@ -1117,6 +1197,13 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->out_n = 0;
     s->active_out = 0;
     s->has_active_out = false;
+    if (s->xdg_out_mgr) {
+        if (zxdg_output_manager_v1_get_version(s->xdg_out_mgr) >= ZXDG_OUTPUT_MANAGER_V1_DESTROY_SINCE_VERSION)
+            zxdg_output_manager_v1_destroy(s->xdg_out_mgr);
+        else
+            wl_proxy_destroy((struct wl_proxy *)s->xdg_out_mgr);
+        s->xdg_out_mgr = NULL;
+    }
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
     if (s->xdg_base) { xdg_wm_base_destroy(s->xdg_base); s->xdg_base = NULL; }
     if (s->wl_comp) { wl_compositor_destroy(s->wl_comp); s->wl_comp = NULL; }
@@ -1377,33 +1464,96 @@ static bool wayland_transform_swaps_axes(int32_t tr) {
     }
 }
 
-UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out) {
-    if (s->out_n == 0) return 0u;
-    uint32_t idx = (s->has_active_out && s->active_out < s->out_n) ? s->active_out : 0u;
-    if (s->out_w_px[idx] <= 0 || s->out_h_px[idx] <= 0) {
-        bool found = false;
-        for (uint32_t i = 0; i < s->out_n; i++) {
-            if (s->out_w_px[i] > 0 && s->out_h_px[i] > 0) { idx = i; found = true; break; }
-        }
-        if (!found) return 0u;
+// FORK PATCH: #4: compacted active output indexing, fractional xdg-output scale, names, and targeted fullscreen.
+static bool wayland_slot_active(const LinuxShell *s, uint32_t i) {
+    if (i >= s->out_n || !s->wl_out[i]) return false;
+    return (s->out_w_px[i] > 0 && s->out_h_px[i] > 0)
+        || (s->out_has_log[i] && s->out_log_w[i] > 0 && s->out_log_h[i] > 0);
+}
+
+static int32_t wayland_active_output_slot(const LinuxShell *s, uint64_t display_index) {
+    uint64_t k = 0u;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (!wayland_slot_active(s, i)) continue;
+        if (k == display_index) return (int32_t)i;
+        k++;
     }
-    int32_t w_px = s->out_w_px[idx];
-    int32_t h_px = s->out_h_px[idx];
-    if (wayland_transform_swaps_axes(s->out_transform[idx])) {
-        int32_t tmp = w_px;
-        w_px = h_px;
-        h_px = tmp;
-    }
+    return -1;
+}
+
+static void fill_wayland_display_slot(const LinuxShell *s, uint32_t idx, UiDisplayMetrics *out) {
     float sc = s->out_scale[idx] > 0 ? (float)s->out_scale[idx] : 1.0f;
-    float w_pt = (float)w_px / sc;
-    float h_pt = (float)h_px / sc;
+    blood_f32x4 fr;
+    int32_t pw = s->out_w_px[idx];
+    int32_t ph = s->out_h_px[idx];
+    if (wayland_transform_swaps_axes(s->out_transform[idx])) {
+        int32_t tmp = pw;
+        pw = ph;
+        ph = tmp;
+    }
+    if (s->out_has_log[idx] && s->out_log_w[idx] > 0 && s->out_log_h[idx] > 0) {
+        if (pw > 0 && ph > 0) sc = (float)pw / (float)s->out_log_w[idx];
+        fr = (blood_f32x4){ (float)s->out_log_x[idx], (float)s->out_log_y[idx], (float)s->out_log_w[idx], (float)s->out_log_h[idx] };
+    } else {
+        float w_pt = (float)pw / sc;
+        float h_pt = (float)ph / sc;
+        fr = (blood_f32x4){ (float)s->out_x[idx], (float)s->out_y[idx], w_pt, h_pt };
+    }
     memset(out, 0, sizeof(*out));
-    blood_f32x4 fr = { (float)s->out_x[idx], (float)s->out_y[idx], w_pt, h_pt };
     out->frame = fr;
     out->visible = fr;
     out->safe_insets = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
     out->scale = sc;
-    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN | (idx == 0u ? UI_DISPLAY_IS_PRIMARY : 0u);
+    // Wayland exposes neither a primary output nor a global work area: leave both HAS_* bits unset.
+    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index) {
+    if (!s || s->dead || !s->xdg_top || !s->wl_dpy) return 0u;
+    if (!enable) {
+        xdg_toplevel_unset_fullscreen(s->xdg_top);
+        wl_display_flush(s->wl_dpy);
+        return 1u;
+    }
+    int32_t slot = wayland_active_output_slot(s, display_index);
+    if (slot < 0 || !s->wl_out[slot]) return 0u;
+    xdg_toplevel_set_fullscreen(s->xdg_top, s->wl_out[slot]);
+    wl_display_flush(s->wl_dpy);
+    return 1u;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_list_displays(const LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap) {
+    if (!s || (out_cap > 0u && !out)) return 0u;
+    uint64_t count = 0u;
+    for (uint32_t i = 0; i < s->out_n; i++) {
+        if (!wayland_slot_active(s, i)) continue;
+        if (count < out_cap) fill_wayland_display_slot(s, i, &out[count]);
+        count++;
+    }
+    return count;
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_display_name(const LinuxShell *s, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
+    if (!s || !out || out_cap == 0u) return 0u;
+    int32_t slot = wayland_active_output_slot(s, display_index);
+    if (slot < 0) return 0u;
+    size_t len = strlen(s->out_connector[slot]);
+    if (len == 0u || (uint64_t)len > out_cap) return 0u;
+    memcpy(out, s->out_connector[slot], len);
+    return (uint64_t)len;
+}
+
+UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out) {
+    if (s->out_n == 0) return 0u;
+    uint32_t idx = (s->has_active_out && s->active_out < s->out_n) ? s->active_out : 0u;
+    if (!wayland_slot_active(s, idx)) {
+        bool found = false;
+        for (uint32_t i = 0; i < s->out_n; i++) {
+            if (wayland_slot_active(s, i)) { idx = i; found = true; break; }
+        }
+        if (!found) return 0u;
+    }
+    fill_wayland_display_slot(s, idx, out);
     return 1u;
 }
 

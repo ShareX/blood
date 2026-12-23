@@ -11,6 +11,8 @@
 #if UI_LINUX_HAS_SHELL
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+// FORK PATCH: #4: xdg-output logical size and name for fractional Wayland scales.
+#include "third_party/xdg-output-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
@@ -64,6 +66,7 @@
 #define INBOX_CAP   256u
 #define BENCH_MAX   512u
 #define MAX_OUTPUTS 8u
+#define MAX_OUTPUT_NAME 64u
 #define TICK_NS     8333333uLL
 #define WL_FRAME_WAIT_NS 100000000uLL
 
@@ -152,12 +155,20 @@ typedef struct LinuxShell {
     bool                  ptr_inside;
     bool                  ptr_down;
     struct wl_output     *wl_out[MAX_OUTPUTS];
+    struct zxdg_output_manager_v1 *xdg_out_mgr;
+    struct zxdg_output_v1 *xdg_out[MAX_OUTPUTS];
     int32_t               out_x[MAX_OUTPUTS];
     int32_t               out_y[MAX_OUTPUTS];
     int32_t               out_w_px[MAX_OUTPUTS];
     int32_t               out_h_px[MAX_OUTPUTS];
     int32_t               out_scale[MAX_OUTPUTS];
     int32_t               out_transform[MAX_OUTPUTS];
+    int32_t               out_log_x[MAX_OUTPUTS];
+    int32_t               out_log_y[MAX_OUTPUTS];
+    int32_t               out_log_w[MAX_OUTPUTS];
+    int32_t               out_log_h[MAX_OUTPUTS];
+    bool                  out_has_log[MAX_OUTPUTS];
+    char                  out_connector[MAX_OUTPUTS][MAX_OUTPUT_NAME];
     uint32_t              out_name[MAX_OUTPUTS];
     bool                  out_shows[MAX_OUTPUTS]; // the window is on this output
     uint32_t              out_n;
@@ -333,6 +344,10 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+// FORK PATCH: #4: multi-display enumeration, connector name, and per-display fullscreen.
+UI_LINUX_INTERNAL uint64_t wayland_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index);
+UI_LINUX_INTERNAL uint64_t wayland_list_displays(const LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap);
+UI_LINUX_INTERNAL uint64_t wayland_display_name(const LinuxShell *s, uint64_t display_index, uint8_t *out, uint64_t out_cap);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
@@ -352,6 +367,10 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
 UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+// FORK PATCH: #4: multi-display enumeration, connector name, and per-display fullscreen.
+UI_LINUX_INTERNAL uint64_t x11_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index);
+UI_LINUX_INTERNAL uint64_t x11_list_displays(LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap);
+UI_LINUX_INTERNAL uint64_t x11_display_name(LinuxShell *s, uint64_t display_index, uint8_t *out, uint64_t out_cap);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
