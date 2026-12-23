@@ -14,6 +14,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 |---|---|---|---|---|---|
 | 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `3f8d4c91` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
 | 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `0329d3f8` | Not reported |
+| 3 | `pkg/ui` (`Style`, surface encoder) | The keyboard focus ring was always the theme text colour at 80%, so an app could not use its accent. | ShareX Blood shared theme | `3ed402aa` | Not reported |
 
 ## Details
 
@@ -27,6 +28,9 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
    drops. Tests: `pkg/ui/file_drop_tests.blood` and `file drop helpers bound the read ...` in
    `pkg/ui/linux_shell_tests.blood`. Real drags from a GTK 3 source, on X11 (Xvfb) and
    Wayland (Sway), were checked by hand on 2026-12-24; no automatic test covers a real drag source.
+
+3. New field `Style.focus_ink: Option<ui.Color>`, default `.None`, which keeps the old ring. `Style` grows from
+   424 to 440 bytes. Test: the focus ring checks in `pkg/ui/quick_wins_tests.blood`.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
