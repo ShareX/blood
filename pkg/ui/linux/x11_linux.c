@@ -181,6 +181,16 @@ typedef struct X11ClipState {
     uint8_t          *read_buf;
     size_t            read_len;
     size_t            read_cap;
+    // XDND (version 5) target state for the current file drag.
+    xcb_atom_t        atom_xdnd_aware, atom_xdnd_enter, atom_xdnd_position, atom_xdnd_status;
+    xcb_atom_t        atom_xdnd_leave, atom_xdnd_drop, atom_xdnd_finished, atom_xdnd_selection;
+    xcb_atom_t        atom_xdnd_types, atom_xdnd_copy, atom_uri_list, atom_drop_prop;
+    xcb_window_t      dnd_source;
+    uint32_t          dnd_version;
+    bool              dnd_uris;
+    bool              dnd_requested;
+    xcb_timestamp_t   dnd_time;
+    double            dnd_x, dnd_y;
 } X11ClipState;
 
 static pthread_mutex_t g_x11_clip_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1106,6 +1116,22 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
         cs->atom_text_plain = intern(s->xcb, "text/plain");
         cs->atom_prop = intern(s->xcb, "BLOOD_UI_CLIPBOARD");
         cs->atom_incr = intern(s->xcb, "INCR");
+        cs->atom_xdnd_aware = intern(s->xcb, "XdndAware");
+        cs->atom_xdnd_enter = intern(s->xcb, "XdndEnter");
+        cs->atom_xdnd_position = intern(s->xcb, "XdndPosition");
+        cs->atom_xdnd_status = intern(s->xcb, "XdndStatus");
+        cs->atom_xdnd_leave = intern(s->xcb, "XdndLeave");
+        cs->atom_xdnd_drop = intern(s->xcb, "XdndDrop");
+        cs->atom_xdnd_finished = intern(s->xcb, "XdndFinished");
+        cs->atom_xdnd_selection = intern(s->xcb, "XdndSelection");
+        cs->atom_xdnd_types = intern(s->xcb, "XdndTypeList");
+        cs->atom_xdnd_copy = intern(s->xcb, "XdndActionCopy");
+        cs->atom_uri_list = intern(s->xcb, UI_DROP_MIME);
+        cs->atom_drop_prop = intern(s->xcb, "BLOOD_UI_DROP");
+        if (cs->atom_xdnd_aware != XCB_ATOM_NONE) {
+            uint32_t xdnd_version = 5u;
+            xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, cs->atom_xdnd_aware, XCB_ATOM_ATOM, 32, 1, &xdnd_version);
+        }
     }
     if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE) {
         xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->wm_protocols, XCB_ATOM_ATOM, 32, 1, &s->wm_delete);
@@ -1156,6 +1182,107 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
+static void x11_dnd_reply(LinuxShell *s, xcb_window_t to, xcb_atom_t type, uint32_t flags, uint32_t d2, uint32_t d4) {
+    xcb_client_message_event_t cm = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = to, .type = type };
+    cm.data.data32[0] = s->xwin;
+    cm.data.data32[1] = flags;
+    cm.data.data32[2] = d2;
+    cm.data.data32[4] = d4;
+    xcb_send_event(s->xcb, 0, to, XCB_EVENT_MASK_NO_EVENT, (const char *)&cm);
+    xcb_flush(s->xcb);
+}
+
+static void x11_dnd_finish(LinuxShell *s, X11ClipState *cs, bool ok) {
+    if (cs->dnd_source && cs->dnd_version >= 2u) {
+        uint32_t action = ok ? cs->atom_xdnd_copy : XCB_ATOM_NONE;
+        x11_dnd_reply(s, cs->dnd_source, cs->atom_xdnd_finished, ok ? 1u : 0u, action, 0u);
+    }
+    cs->dnd_source = 0u;
+    cs->dnd_uris = false;
+    cs->dnd_requested = false;
+}
+
+static bool x11_dnd_offers_uris(LinuxShell *s, const X11ClipState *cs, const uint32_t *data) {
+    if (cs->atom_uri_list == XCB_ATOM_NONE) return false;
+    if ((data[1] & 1u) == 0u) {
+        return data[2] == cs->atom_uri_list || data[3] == cs->atom_uri_list || data[4] == cs->atom_uri_list;
+    }
+    xcb_get_property_reply_t *r = xcb_get_property_reply(
+        s->xcb, xcb_get_property(s->xcb, 0, data[0], cs->atom_xdnd_types, XCB_ATOM_ATOM, 0u, 256u), NULL);
+    bool found = false;
+    if (r && r->format == 32u) {
+        const xcb_atom_t *types = (const xcb_atom_t *)xcb_get_property_value(r);
+        int n = xcb_get_property_value_length(r) / (int)sizeof(xcb_atom_t);
+        for (int i = 0; i < n; i++) if (types[i] == cs->atom_uri_list) found = true;
+    }
+    free(r);
+    return found;
+}
+
+// Returns true when `cm` was an XDND message.
+static bool x11_dnd_client_message(LinuxShell *s, X11ClipState *cs, const xcb_client_message_event_t *cm) {
+    if (!cs || cm->format != 32u || cm->type == XCB_ATOM_NONE) return false;
+    const uint32_t *data = cm->data.data32;
+    if (cm->type == cs->atom_xdnd_enter) {
+        if (cs->dnd_uris) ui_linux_push_file_leave(s);
+        cs->dnd_source = data[0];
+        cs->dnd_version = data[1] >> 24;
+        cs->dnd_requested = false;
+        cs->dnd_uris = !s->ignores_mouse && x11_dnd_offers_uris(s, cs, data);
+        return true;
+    }
+    if (cm->type != cs->atom_xdnd_position && cm->type != cs->atom_xdnd_leave && cm->type != cs->atom_xdnd_drop) return false;
+    if (!cs->dnd_source || data[0] != cs->dnd_source) return true;
+    if (cm->type == cs->atom_xdnd_position) {
+        bool ok = cs->dnd_uris;
+        if (ok) {
+            int16_t rx = (int16_t)(data[2] >> 16), ry = (int16_t)(data[2] & 0xFFFFu);
+            xcb_translate_coordinates_reply_t *tr = xcb_translate_coordinates_reply(
+                s->xcb, xcb_translate_coordinates(s->xcb, s->xroot, s->xwin, rx, ry), NULL);
+            ok = tr != NULL;
+            if (tr) {
+                cs->dnd_x = tr->dst_x / effective_scale(s);
+                cs->dnd_y = tr->dst_y / effective_scale(s);
+                ui_linux_push_file_hover(s, cs->dnd_x, cs->dnd_y);
+            }
+            free(tr);
+        }
+        // Bit 1 asks for further position messages.
+        x11_dnd_reply(s, cs->dnd_source, cs->atom_xdnd_status, (ok ? 1u : 0u) | 2u, 0u, ok ? cs->atom_xdnd_copy : XCB_ATOM_NONE);
+    } else if (cm->type == cs->atom_xdnd_leave) {
+        if (cs->dnd_uris) ui_linux_push_file_leave(s);
+        cs->dnd_source = 0u;
+        cs->dnd_uris = false;
+        cs->dnd_requested = false;
+    } else if (!cs->dnd_uris) {
+        x11_dnd_finish(s, cs, false);
+    } else {
+        // Asynchronous: a source that never answers cannot block the UI.
+        cs->dnd_requested = true;
+        cs->dnd_time = cs->dnd_version >= 1u ? data[2] : XCB_CURRENT_TIME;
+        xcb_convert_selection(s->xcb, s->xwin, cs->atom_xdnd_selection, cs->atom_uri_list, cs->atom_drop_prop, cs->dnd_time);
+        xcb_flush(s->xcb);
+    }
+    return true;
+}
+
+static void x11_dnd_selection_notify(LinuxShell *s, X11ClipState *cs, const xcb_selection_notify_event_t *sn) {
+    // A late reply from an earlier drag carries that drag's time.
+    if (!cs->dnd_requested || sn->time != cs->dnd_time) return;
+    if (sn->property != XCB_ATOM_NONE && sn->property != cs->atom_drop_prop) return;
+    cs->dnd_requested = false;
+    xcb_get_property_reply_t *r = sn->property == XCB_ATOM_NONE ? NULL : xcb_get_property_reply(
+        s->xcb, xcb_get_property(s->xcb, 1, s->xwin, sn->property, XCB_GET_PROPERTY_TYPE_ANY, 0u, UI_DROP_MAX / 4u), NULL);
+    // Oversized and INCR transfers are refused (INCR replies are format 32).
+    int n = r ? xcb_get_property_value_length(r) : 0;
+    bool ok = r && r->format == 8u && r->bytes_after == 0u && n > 0;
+    if (ok) ui_linux_push_file_drop(s, (const uint8_t *)xcb_get_property_value(r), (size_t)n, cs->dnd_x, cs->dnd_y);
+    else ui_linux_push_file_leave(s);
+    if (r && r->bytes_after != 0u) xcb_delete_property(s->xcb, s->xwin, sn->property);
+    free(r);
+    x11_dnd_finish(s, cs, ok);
+}
+
 UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     X11ClipState *cs = x11_clip_find(s);
     xcb_generic_event_t *ev;
@@ -1168,6 +1295,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
+            } else {
+                (void)x11_dnd_client_message(s, cs, cm);
             }
         } else if (type == XCB_CONFIGURE_NOTIFY) {
             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
@@ -1240,7 +1369,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
         } else if (type == XCB_SELECTION_NOTIFY) {
             const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
-            if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
+            if (cs && cs->atom_xdnd_selection != XCB_ATOM_NONE && sn->selection == cs->atom_xdnd_selection && sn->requestor == s->xwin) {
+                x11_dnd_selection_notify(s, cs, sn);
+            } else if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
                 if (sn->property == XCB_ATOM_NONE) {
                     cs->read_done = true;
                     cs->read_ok = false;

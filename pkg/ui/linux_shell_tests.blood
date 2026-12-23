@@ -5003,3 +5003,48 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+test "file drop helpers bound the read, give up on a stalled source and keep bytes as ASCII" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_drop_c")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath: str = td.join("drop.c")?
+        let bpath: str = td.join(bin_name("drop"))?
+        let src: str = r#"#define _POSIX_C_SOURCE 200809L
+#include <fcntl.h>
+#include <string.h>
+#include "pkg/ui/linux/ui_drop_linux.h"
+static bool feed(const char *text, bool close_writer, size_t cap, size_t *len, uint8_t *out) {
+    int fds[2];
+    if (pipe(fds) != 0 || fcntl(fds[0], F_SETFL, O_NONBLOCK) != 0) return false;
+    if (write(fds[1], text, strlen(text)) != (ssize_t)strlen(text)) return false;
+    if (close_writer) close(fds[1]);
+    bool ok = ui_drop_read_fd(fds[0], out, cap, len);
+    close(fds[0]);
+    if (!close_writer) close(fds[1]);
+    return ok;
+}
+int main(void) {
+    uint8_t out[64];
+    size_t len = 99u;
+    if (!feed("file:///a\r\n", true, 64u, &len, out) || len != 11u || memcmp(out, "file:///a\r\n", 11) != 0) return 1;
+    if (!feed("abcd", true, 4u, &len, out) || len != 4u) return 2;
+    if (feed("abcde", true, 4u, &len, out) || len != 0u) return 3;
+    uint64_t t0 = ui_drop_now_ns();
+    if (feed("abc", false, 64u, &len, out) || len != 0u) return 4;
+    uint64_t waited = ui_drop_now_ns() - t0;
+    if (waited < UI_DROP_IDLE_NS / 2u || waited > 2u * UI_DROP_HARD_TIMEOUT_NS) return 5;
+    const uint8_t raw[] = { '/', 0xC3, 0xA9, 0, 0xFF, '%' };
+    if (ui_drop_escape(raw, sizeof(raw), out, sizeof(out)) != 11u || memcmp(out, "/%C3%A9%FF%", 11) != 0) return 6;
+    if (ui_drop_escape(raw, sizeof(raw), out, 10u) != 0u) return 7;
+    if (ui_drop_escape(raw, 0u, out, sizeof(out)) != 0u) return 8;
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let built = run([cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-I.", cpath, "-o", bpath.clone()])?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run([bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}

@@ -188,6 +188,12 @@ static bool push_ring_locked(HostEvent *ring, uint32_t head, uint32_t *tail, Hos
             prev->t_ns = ev.t_ns;
             return true;
         }
+        if (ev.kind == UI_EV_FILE_HOVER && prev->kind == UI_EV_FILE_HOVER) {
+            prev->a = ev.a;
+            prev->b = ev.b;
+            prev->t_ns = ev.t_ns;
+            return true;
+        }
         if (ev.kind == EV_TICK
             && prev->kind == EV_TICK && prev->mods == ev.mods && prev->a == ev.a && prev->b == ev.b) {
             prev->t_ns = ev.t_ns;
@@ -492,6 +498,30 @@ UI_LINUX_INTERNAL void ui_linux_request_repaint(LinuxShell *s) {
 
 UI_LINUX_INTERNAL void ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out) {
     wayland_gpu_dims(s, es, gw_out, gh_out, es_out);
+}
+
+UI_LINUX_INTERNAL void ui_linux_push_file_hover(LinuxShell *s, double x_pt, double y_pt) {
+    push_point(s, UI_EV_FILE_HOVER, 0u, x_pt, y_pt);
+}
+
+UI_LINUX_INTERNAL void ui_linux_push_file_leave(LinuxShell *s) {
+    push(s, (HostEvent){ .kind = UI_EV_FILE_LEAVE, .t_ns = mono_ns() });
+}
+
+UI_LINUX_INTERNAL void ui_linux_push_file_drop(LinuxShell *s, const uint8_t *uris, size_t n, double x_pt, double y_pt) {
+    uint8_t *copy = (uris && n > 0u && n <= UI_DROP_MAX) ? malloc(UI_DROP_MAX) : NULL;
+    size_t len = copy ? ui_drop_escape(uris, n, copy, UI_DROP_MAX) : 0u;
+    if (len == 0u) {
+        free(copy);
+        ui_linux_push_file_leave(s);
+        return;
+    }
+    pthread_mutex_lock(&s->mu);
+    free(s->drop);
+    s->drop = copy;
+    s->drop_len = len;
+    pthread_mutex_unlock(&s->mu);
+    push_point(s, UI_EV_FILE_DROP, 0u, x_pt, y_pt);
 }
 
 #if UI_LINUX_HAS_TEXT_INPUT
@@ -1977,6 +2007,9 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
     free(s->icon_runs);
     free(s->icon_text);
     free(s->icon_clips);
+    free(s->drop);
+    s->drop = NULL;
+    s->drop_len = 0u;
     if (s->mu_init) pthread_mutex_destroy(&s->mu);
     free(s);
 }
@@ -2491,6 +2524,23 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0u;
 #endif
 }
+uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || !out || out_cap == 0u) return 0u;
+    uint64_t n = 0u;
+    pthread_mutex_lock(&s->mu);
+    // All or nothing: a truncated list would name the wrong file.
+    if (s->drop && s->drop_len <= out_cap) {
+        memcpy(out, s->drop, s->drop_len);
+        n = (uint64_t)s->drop_len;
+    }
+    free(s->drop);
+    s->drop = NULL;
+    s->drop_len = 0u;
+    pthread_mutex_unlock(&s->mu);
+    return n;
+}
+
 uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
 #if UI_LINUX_HAS_TEXT_INPUT
     BORROW_SHELL(s, host);
@@ -2812,6 +2862,11 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0u;
 }
 uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    (void)host; (void)out; (void)out_cap;
+    errno = ENOSYS;
+    return 0u;
+}
+uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out, uint64_t out_cap) {
     (void)host; (void)out; (void)out_cap;
     errno = ENOSYS;
     return 0u;

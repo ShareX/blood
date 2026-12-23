@@ -6,6 +6,7 @@
 #include "ui_linux.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
+#include "ui_drop_linux.h"
 
 #if UI_LINUX_HAS_SHELL
 #include "third_party/xdg-shell-client-protocol.h"
@@ -258,6 +259,9 @@ typedef struct LinuxShell {
     uint32_t     ime_preedit_len;
     UiImeCommitQueue ime_commits;
 #endif
+    // Escaped text/uri-list of the latest file drop, until blood_ui_file_drop takes it.
+    uint8_t     *drop;
+    size_t       drop_len;
 
     bool      theme_light;
 
@@ -288,6 +292,10 @@ UI_LINUX_INTERNAL uint64_t mono_ns(void);
 UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
 #endif
 UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
+UI_LINUX_INTERNAL void     ui_linux_push_file_hover(LinuxShell *s, double x_pt, double y_pt);
+UI_LINUX_INTERNAL void     ui_linux_push_file_leave(LinuxShell *s);
+// Queues a drop of `n` URI-list bytes; an empty or oversized list only ends the hover.
+UI_LINUX_INTERNAL void     ui_linux_push_file_drop(LinuxShell *s, const uint8_t *uris, size_t n, double x_pt, double y_pt);
 UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
 UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout);
 UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);

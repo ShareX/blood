@@ -139,6 +139,8 @@ pub struct Ephemera {
     input_ancestors: Vec<ui.engine.InputTarget> = []
     input_focused: Option<ui.engine.InputTarget> = .None
     input_focused_rect: ui.Rect = ui.Rect.zero()
+    /// The `on_input` node last told that dragged files are over it.
+    file_over: Option<ui.engine.InputTarget> = .None
     input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}
     focus: ui.Id
     /// The live incarnation `focus` was last confirmed against, so a retired

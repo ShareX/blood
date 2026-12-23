@@ -3577,6 +3577,12 @@ uint64_t blood_ui_ime_preedit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return n;
 }
 
+// File drops are delivered by the Linux shell only.
+uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out, uint64_t out_cap) {
+    (void)host; (void)out; (void)out_cap;
+    return 0uLL;
+}
+
 // 43. blood_ui_ime_commit
 uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
     BORROW_SHELL(s, host);
