@@ -2,6 +2,21 @@
 
 Self-hosting systems language written in Blood (native host bindings where needed). **Goal:** seconds from edit to complete verdict (types, ownership, reaching tests), through Blood only.
 
+## ShareX fork: grow together, do not work around it
+
+This is ShareX's fork of anomalyco/blood for ShareX Blood. Before any work
+here, read [skills/grow-together/SKILL.md](skills/grow-together/SKILL.md) and
+[PATCHES.md](PATCHES.md). The rules in short: branch `sharex` is a pinned upstream
+`dev` commit (see PATCHES.md) plus the smallest possible patches, one commit per fix,
+every patch recorded in PATCHES.md in the same push, edits in upstream files
+marked `FORK PATCH: #<issue>`, no reformatting or drive-by refactors. When
+ShareX hits a Blood limitation, fix it here instead of working around it in
+ShareX Blood. Upstream takes no outside pull requests: offer each fix back as
+an upstream issue with the patch commit linked, and record that issue in
+PATCHES.md. On each upstream release, replay the patches from the new tag and
+drop any the release already contains. Never push upstream's `dev` branch or
+release tags to this fork.
+
 ## Route
 
 - **Write Blood (syntax, idioms, CLI, stdlib & `pkg/`):** [skills/blood/SKILL.md](skills/blood/SKILL.md)
