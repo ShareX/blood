@@ -94,7 +94,11 @@ priv fn result(text: str, color: (u8, u8, u8), mut v: ui.View<Msg>) {
     }
 }
 
-pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.ScreenHost } { pick() }
+}
+
+priv fn pick() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
     let shots: Vec<ui.DisplayShot> = []
     let text = ""
     match ui.read_screen() {
