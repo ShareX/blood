@@ -19,6 +19,19 @@ pub const MAX_CLIPBOARD_FILES_BYTES: u64 = 16777216u64
 /// Maximum byte length accepted for clipboard PNG payloads (64 MiB).
 pub const MAX_CLIPBOARD_PNG_BYTES: u64 = 67108864u64
 
+// FORK PATCH: #11
+/// Most bytes `clipboard_read_format` returns for one format (64 MiB).
+pub const MAX_CLIPBOARD_FORMAT_BYTES: u64 = 67108864u64
+/// A format name is shorter than this.
+pub const MAX_CLIPBOARD_FORMAT_NAME_BYTES: u64 = 512u64
+
+/// One clipboard format as its owner offers it.
+pub struct ClipboardData {
+    pub bytes: Vec<u8>,
+    /// More was offered than the limit asked for; `bytes` is the start of it.
+    pub truncated: bool,
+}
+
 /// Maximum queued clicked notification identifiers kept before dropping the oldest entry.
 pub const MAX_NOTIFICATION_CLICKS: u64 = 64u64
 
@@ -109,6 +122,19 @@ pub service Host {
     fn clipboard_read_png() -> Option<Vec<u8>> fails { Error }
     /// Writes non-empty PNG bytes (up to `MAX_CLIPBOARD_PNG_BYTES`) to the system clipboard.
     fn clipboard_write_png(png: [u8]) fails { Error }
+    // FORK PATCH: #11
+    /// The names of every format on the clipboard, in the platform's own spelling (MIME types or X11
+    /// targets, "CF_*" or registered names, type identifiers). Empty when the clipboard is; a
+    /// clipboard that cannot be read is an error, never an empty list. A Wayland compositor without
+    /// data-control or XWayland is read through `wl-paste` (wl-clipboard), one focus flash per call.
+    fn clipboard_formats() -> Vec<str> fails { Error }
+    /// At most `max_bytes` of one named format, or `.None` when it is not there.
+    fn clipboard_read_format(name: str, max_bytes: u64) -> Option<ClipboardData> fails { Error }
+    /// Empties the clipboard.
+    fn clipboard_clear() fails { Error }
+    /// A number that changes when the clipboard does; only equality means anything. `Unsupported`
+    /// where there is none, as on the `wl-paste` route.
+    fn clipboard_sequence() -> u64 fails { Error }
 }
 
 /// Opens a file or directory picker through the active `Host`.
@@ -149,6 +175,40 @@ pub fn dismiss_notification(identifier: str) needs { Host } fails { Error } {
 /// Pops the oldest clicked notification identifier through the active `Host`.
 pub fn poll_notification_click() -> Option<str> needs { Host } fails { Error } {
     Host.poll_notification_click()?
+}
+
+// FORK PATCH: #11
+/// Names every clipboard format through the active `Host`.
+pub fn clipboard_formats() -> Vec<str> needs { Host } fails { Error } {
+    Host.clipboard_formats()?
+}
+
+/// Reads one named clipboard format through the active `Host`.
+pub fn clipboard_read_format(name: str, max_bytes: u64) -> Option<ClipboardData> needs { Host } fails { Error } {
+    Host.clipboard_read_format(name, max_bytes)?
+}
+
+/// Empties the clipboard through the active `Host`.
+pub fn clipboard_clear() needs { Host } fails { Error } {
+    Host.clipboard_clear()?
+}
+
+/// The clipboard's change number through the active `Host`.
+pub fn clipboard_sequence() -> u64 needs { Host } fails { Error } {
+    Host.clipboard_sequence()?
+}
+
+/// Validates the arguments of `clipboard_read_format`.
+pub fn validate_clipboard_format(name: str, max_bytes: u64) fails { Error } {
+    if name.is_empty() || name.len() >= MAX_CLIPBOARD_FORMAT_NAME_BYTES {
+        fail .InvalidInput { message: "clipboard format name is empty or too long" }
+    }
+    if std.bytes.find_byte_opt(name, 0u8) is .Some(_) {
+        fail .InvalidInput { message: "clipboard format name contains NUL" }
+    }
+    if max_bytes > MAX_CLIPBOARD_FORMAT_BYTES {
+        fail .InvalidInput { message: "clipboard format limit is too large" }
+    }
 }
 
 /// Reads file paths from the system clipboard through the active `Host`.

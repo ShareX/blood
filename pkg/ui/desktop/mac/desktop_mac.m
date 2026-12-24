@@ -1666,3 +1666,129 @@ int32_t blood_ui_desktop_clipboard_write_png(const uint8_t *png, uint64_t png_le
         return status;
     }
 }
+
+// FORK PATCH: #11: every clipboard format, clear and change number.
+
+static int32_t desktop_pasteboard_run(dispatch_block_t blk) {
+    if ([NSThread isMainThread]) {
+        blk();
+    } else {
+        if (!desktop_has_app()) return BLOOD_DESKTOP_ERR_NO_APP;
+        dispatch_sync(dispatch_get_main_queue(), blk);
+    }
+    return BLOOD_DESKTOP_OK;
+}
+
+int32_t blood_ui_desktop_clipboard_formats(uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_token = 0;
+    *out_len = 0;
+    @autoreleasepool {
+        __block int32_t status = BLOOD_DESKTOP_OK;
+        __block uint64_t tok = 0;
+        __block uint64_t total_len = 0;
+        int32_t ran = desktop_pasteboard_run(^{
+            @autoreleasepool {
+                @try {
+                    NSMutableData *joined = [NSMutableData data];
+                    NSUInteger count = 0;
+                    for (NSString *type in [desktop_pasteboard() types]) {
+                        NSData *name = [type dataUsingEncoding:NSUTF8StringEncoding];
+                        if (name.length == 0 || name.length >= BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES || count >= 256) continue;
+                        if (count++) [joined appendBytes:"" length:1];
+                        [joined appendData:name];
+                    }
+                    if (joined.length > 0 && !desktop_slot_store_bounded(joined.bytes, joined.length,
+                            BLOOD_DESKTOP_MAX_RESULT_BYTES, &tok, &total_len)) {
+                        status = BLOOD_DESKTOP_ERR_FAILED;
+                    }
+                } @catch (__unused NSException *ex) {
+                    status = BLOOD_DESKTOP_ERR_FAILED;
+                }
+            }
+        });
+        *out_token = tok;
+        *out_len = total_len;
+        return ran != BLOOD_DESKTOP_OK ? ran : status;
+    }
+}
+
+int32_t blood_ui_desktop_clipboard_read_format(
+    const uint8_t *name, uint64_t name_len, uint64_t max_bytes,
+    uint64_t *out_token, uint64_t *out_len, uint32_t *out_flags
+) {
+    if (name == NULL || name_len == 0 || name_len >= BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES || out_token == NULL
+        || out_len == NULL || out_flags == NULL || out_token == out_len
+        || max_bytes > BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES || memchr(name, 0, (size_t)name_len) != NULL)
+        return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_token = 0;
+    *out_len = 0;
+    *out_flags = 0;
+    @autoreleasepool {
+        NSString *type = [[NSString alloc] initWithBytes:name length:(NSUInteger)name_len
+                                               encoding:NSUTF8StringEncoding];
+        if (type == nil) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+        __block int32_t status = BLOOD_DESKTOP_OK;
+        __block uint64_t tok = 0;
+        __block uint64_t total_len = 0;
+        __block uint32_t flags = 0;
+        int32_t ran = desktop_pasteboard_run(^{
+            @autoreleasepool {
+                @try {
+                    NSPasteboard *pb = desktop_pasteboard();
+                    if (![[pb types] containsObject:type]) return;
+                    NSData *d = [pb dataForType:type];
+                    if (d == nil) {
+                        status = BLOOD_DESKTOP_ERR_FAILED;
+                        return;
+                    }
+                    uint64_t take = (uint64_t)d.length > max_bytes ? max_bytes : (uint64_t)d.length;
+                    if (take > 0 && !desktop_slot_store_bounded(d.bytes, (NSUInteger)take,
+                            BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES, &tok, &total_len)) {
+                        status = BLOOD_DESKTOP_ERR_FAILED;
+                        return;
+                    }
+                    flags = BLOOD_DESKTOP_CLIPBOARD_PRESENT
+                        | (take < (uint64_t)d.length ? BLOOD_DESKTOP_CLIPBOARD_TRUNCATED : 0u);
+                } @catch (__unused NSException *ex) {
+                    status = BLOOD_DESKTOP_ERR_FAILED;
+                }
+            }
+        });
+        *out_token = tok;
+        *out_len = total_len;
+        *out_flags = flags;
+        return ran != BLOOD_DESKTOP_OK ? ran : status;
+    }
+}
+
+int32_t blood_ui_desktop_clipboard_clear(void) {
+    @autoreleasepool {
+        __block int32_t status = BLOOD_DESKTOP_OK;
+        int32_t ran = desktop_pasteboard_run(^{
+            @autoreleasepool {
+                @try {
+                    [desktop_pasteboard() clearContents];
+                } @catch (__unused NSException *ex) {
+                    status = BLOOD_DESKTOP_ERR_FAILED;
+                }
+            }
+        });
+        return ran != BLOOD_DESKTOP_OK ? ran : status;
+    }
+}
+
+int32_t blood_ui_desktop_clipboard_sequence(uint64_t *out_seq) {
+    if (out_seq == NULL) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_seq = 0;
+    @autoreleasepool {
+        __block uint64_t seq = 0;
+        int32_t ran = desktop_pasteboard_run(^{
+            @autoreleasepool {
+                seq = (uint64_t)[desktop_pasteboard() changeCount];
+            }
+        });
+        *out_seq = seq;
+        return ran;
+    }
+}

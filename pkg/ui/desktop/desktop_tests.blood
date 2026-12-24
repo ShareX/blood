@@ -1027,3 +1027,57 @@ test "validate_open_url validates long mixed-case URLs without allocating and re
         assert (try ui.desktop.validate_open_url(bad[i])) is .Err(.InvalidUrl { .. })
     }
 }
+
+// FORK PATCH: #11
+test "Host.Memory lists, caps, reads and clears named clipboard formats" {
+    provide { ui.desktop.Host.Memory } {
+        assert ui.desktop.clipboard_formats()?.is_empty()
+        let before: u64 = ui.desktop.clipboard_sequence()?
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_format("text/rtf", [1u8, 2u8, 3u8])
+        ui.desktop.MemoryDesktopCtrl.set_clipboard_format("text/html", [])
+        assert ui.desktop.clipboard_sequence()? != before
+        let names: Vec<str> = ui.desktop.clipboard_formats()?
+        assert names.len() == 2u64 && names[0u64] == "text/rtf"
+        let cut: Option<ui.desktop.ClipboardData> = ui.desktop.clipboard_read_format("text/rtf", 2u64)?
+        assert cut is .Some(c) && c.truncated && c.bytes.len() == 2u64
+        let none: Option<ui.desktop.ClipboardData> = ui.desktop.clipboard_read_format("text/html", 2u64)?
+        assert none is .Some(n) && !n.truncated && n.bytes.is_empty()
+        assert ui.desktop.clipboard_read_format("image/png", 2u64)? is .None
+        ui.desktop.clipboard_clear()?
+        assert ui.desktop.clipboard_formats()?.is_empty()
+    }
+}
+
+test "clipboard_read_format rejects a bad name or limit" {
+    provide { ui.desktop.Host.Memory } {
+        assert (try ui.desktop.clipboard_read_format("", 1u64)) is .Err(.InvalidInput { .. })
+        assert (try ui.desktop.clipboard_read_format("a", ui.desktop.MAX_CLIPBOARD_FORMAT_BYTES + 1u64))
+            is .Err(.InvalidInput { .. })
+        assert ui.desktop.clipboard_read_format("a", ui.desktop.MAX_CLIPBOARD_FORMAT_BYTES)? is .None
+    }
+}
+
+// FORK PATCH: #11: the native half, against a private X server (xvfb-run), never the user's clipboard.
+test "the Linux format clipboard reads whole after a cut X11 transfer, and a session it cannot read is an error, never empty" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if !(std.sys.Fs.exists("/usr/bin/xvfb-run")? && std.sys.Fs.exists("/usr/include/xcb/xcb.h")?) { return }
+        let td = std.r#test.TempDir.with_prefix("ui_desktop_clip_formats")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin: str = td.join("clip_formats.bin")?
+        let built = std.sys.command("cc")
+        for a in [
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Ipkg/ui/desktop",
+            "pkg/ui/desktop/linux/clip_formats_test_linux.c", "-o", bin.clone(), "-lxcb", "-lpthread", "-ldl",
+        ] { std.sys.arg(mut built, a) }
+        let compiled = std.sys.Process.run_status(built)?
+        assert compiled.stderr == ""
+        assert compiled.status is std.sys.Exit.Code { code: 0 }
+        let tools: str = td.path().clone()
+        let check = std.sys.command("xvfb-run")
+        for a in ["-a", bin.clone(), tools] { std.sys.arg(mut check, a) }
+        let ran = std.sys.Process.run_status(check)?
+        assert ran.stderr == ""
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
