@@ -2194,6 +2194,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include FT_FREETYPE_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "text_fallback_linux.h" // FORK PATCH: #12
 
 #define MEASURE_PATH_CAP  1024u
 #define MEASURE_FONT_CAP  64u
@@ -2232,6 +2233,7 @@ typedef struct {
     hb_buffer_t      *buf;
     MeasureFaceFile   sys_faces[UI_FACE_USER];
     MeasureFaceFile   fallback;
+    UiFallback        found; // FORK PATCH: #12
     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
@@ -2394,6 +2396,18 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     return slot;
 }
 
+// FORK PATCH: #12. The looked-up fallback face 'found' at 'px_q4', or NULL.
+static MeasureSizedFont *ui_measure_get_found_locked(int found, uint32_t px_q4) {
+    const char *path = NULL;
+    MeasureFaceFile ff = { 0 };
+    if (!ui_fallback_file(&g_measure.found, found, &path, &ff.face_ix)) return NULL;
+    int n = snprintf(ff.path, sizeof(ff.path), "%s", path);
+    if (n <= 0 || (size_t)n >= sizeof(ff.path)) return NULL;
+    ff.path_hash = ui_measure_fnv1a((const uint8_t *)ff.path, (size_t)n);
+    ff.set = true;
+    return ui_measure_get_sized_locked(&ff, px_q4);
+}
+
 static const MeasureRegFace *ui_measure_find_reg_locked(const UiText *t, uint8_t face) {
     for (uint32_t i = 0u; i < MEASURE_REG_CAP; i++) {
         if (g_measure.reg_faces[i].used &&
@@ -2538,18 +2552,11 @@ float ui_text_measure(
         if (!ff) ff = &g_measure.sys_faces[0];
     }
 
-    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);
     if (!f) {
         pthread_mutex_unlock(&g_measure_mu);
         return 0.0f;
     }
-    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->path_hash != g_measure.fallback.path_hash ||
-               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
-        fb = NULL;
-    }
-    if (fb == f) fb = NULL;
-
     hb_buffer_clear_contents(g_measure.buf);
     hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
     hb_buffer_guess_segment_properties(g_measure.buf);
@@ -2559,10 +2566,17 @@ float ui_text_measure(
     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
     double w_px = 0.0;
     for (unsigned int i = 0; i < count; i++) {
-        if (info[i].codepoint == 0u && fb && fb->used) {
-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
+        if (info[i].codepoint == 0u) {
+            // Each face is taken just before its use, so an eviction never leaves a stale one here.
+            uint32_t cp = ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster);
+            MeasureSizedFont *from = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
+            FT_UInt fg = from ? FT_Get_Char_Index(from->ft, cp) : 0u;
+            if (fg == 0u) { // FORK PATCH: #12
+                from = ui_measure_get_found_locked(ui_fallback_find(&g_measure.found, cp), px_q4);
+                fg = from ? FT_Get_Char_Index(from->ft, cp) : 0u;
+            }
+            if (fg != 0u && FT_Load_Glyph(from->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+                w_px += (double)from->ft->glyph->advance.x / 64.0;
                 continue;
             }
         }
