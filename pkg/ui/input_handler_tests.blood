@@ -1027,6 +1027,42 @@ test "Wheel Take blocks enclosing Scroll and Pass lets it scroll" {
     assert wp.scroll_of(ui.key("root").child("sc")) > 0.0
 }
 
+priv fn nested_wheel_draw(s: App, mut v: ui.View<Msg>) {
+    let (inner, outer) = (s.mode, s.layout)
+    v.col("root", ui.Box { w: .Fixed(220.0), h: .Fixed(100.0) }, |mut v| {
+        v.scroll("sc", ui.Box { w: .Fixed(200.0), h: .Fixed(80.0) }, |mut v| {
+            v.col("list", ui.Box { w: .Fixed(200.0), h: .Fixed(400.0) }, |mut v| {
+                v.rect("row", ui.Box { w: .Fixed(200.0), h: .Fixed(60.0) })
+                v.on_input(|move e| respond(inner, 1u8, move e))
+            })
+            v.on_input(|move e| respond(outer, 2u8, move e))
+        })
+    })
+}
+
+test "Wheel Pass on a row reaches the enclosing on_input before the scroll view" {
+    let text = ui.OutlineText {}
+    let sh = ui.Window.headless(.Dark)
+    let sc = ui.key("root").child("sc")
+    // (inner mode, outer mode, events from the row, events from the list, whether the view scrolls)
+    let cases = [(3u8, 0u8, 0u64, 1u64, false), (3u8, 3u8, 0u64, 0u64, true), (3u8, 4u8, 0u64, 0u64, false), (0u8, 0u8, 1u64, 0u64, false)]
+    for (inner, outer, row_n, list_n, scrolls) in cases {
+        let app = App { mode: inner, layout: outer }
+        let w = ui.Scene.open<Msg>(64u64, 220.0, 100.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(app, mut sh, text, nested_wheel_draw)
+        w.input_with(mut app, .Wheel { x: 50.0, y: 20.0, dy: 40.0 }, nested_wheel_draw, app_on)
+        let (from_row, from_list) = (0u64, 0u64)
+        for e in app.events {
+            if e.ev.kind is .Wheel { .. } {
+                if e.src == 1u8 { from_row += 1u64 } else { from_list += 1u64 }
+            }
+        }
+        assert from_row == row_n && from_list == list_n
+        assert (w.scroll_of(sc) > 0.0) == scrolls
+    }
+}
+
 test "KeyUp, Mods, Text, Commit, Preedit route to focused on_input and Commit Pass reaches View.field" {
     let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
