@@ -22,7 +22,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `613a6090`, `bb857ac1` | Not reported |
 | 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `6e1043cd`, `bb857ac1` | Not reported |
 | 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Not reported |
-| 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361` | Not reported |
+| 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361`, `368a6e33` | Not reported |
 
 ## Details
 
