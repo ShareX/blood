@@ -94,7 +94,11 @@ priv fn result(text: str, color: (u8, u8, u8), mut v: ui.View<Msg>) {
     }
 }
 
-pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.ScreenHost } { pick() }
+}
+
+priv fn pick() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
     let shots: Vec<ui.DisplayShot> = []
     let text = ""
     match ui.read_screen() {
@@ -107,52 +111,52 @@ pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
     let hover: Option<Msg> = .None
 
     let r = ui.app.Runner.open<Win, Msg>()
-    defer r.close()
+    defer ui.app.Runner.close(mut r)
     let clean = true
-    defer { if !clean { r.abort_turn() } }
+    defer { if !clean { ui.app.Runner.abort_turn(mut r) } }
 
-    while !r.should_exit() {
+    while !ui.app.Runner.should_exit(r) {
         clean = false
-        r.sh.clear()
+        ui.app.Shell.clear(mut r.sh)
         let picking = shots.len() > 0
         if picking {
             let i: u32 = 0
             while i.to_u64() < shots.len() {
-                r.sh.window_with(.Cover { index: i }, "Pick a color", ui.app.WindowSpec {
+                ui.app.Shell.window_with(mut r.sh, .Cover { index: i }, "Pick a color", ui.app.WindowSpec {
                     kind: .Standard { initial_size: ui.app.Size { w: 640.0, h: 480.0 } }
                     cover: .Some(i)
                 })
-                r.sh.on_close(.Cancel)
+                ui.app.Shell.on_close(mut r.sh, .Cancel)
                 i += 1
             }
         } else {
-            r.sh.window(.Result, "Picked color", 320.0, 180.0)
+            ui.app.Shell.window(mut r.sh, .Result, "Picked color", 320.0, 180.0)
         }
-        r.reconcile_windows()
+        ui.app.Runner.reconcile_windows(mut r)
         // A cover that did not open must not leave the others up: give up and say so.
         if picking {
             let i: u32 = 0
             while i.to_u64() < shots.len() {
-                if !r.is_open(.Cover { index: i }) { return 4 }
+                if !ui.app.Runner.is_open(r, .Cover { index: i }) { return 4 }
                 i += 1
             }
         }
-        let pump = r.begin_pre_shell()
+        let pump = ui.app.Runner.begin_pre_shell(mut r)
         loop {
             match move pump {
                 .Done => {
-                    if r.is_post_route() { break }
-                    if r.check_quit_after_step() { clean = true; return 0 }
-                    let qp = r.maybe_queue_quit()
+                    if ui.app.Runner.is_post_route(r) { break }
+                    if ui.app.Runner.check_quit_after_step(r) { clean = true; return 0 }
+                    let qp = ui.app.Runner.maybe_queue_quit(mut r)
                     if !(qp is .Done) { pump = move qp; continue }
-                    r.reconcile_wakes()
-                    r.begin_post_route()
-                    pump = r.poll_and_begin_route()
+                    ui.app.Runner.reconcile_wakes(mut r)
+                    ui.app.Runner.begin_post_route(mut r)
+                    pump = ui.app.Runner.poll_and_begin_route(mut r)
                 }
                 .Draw { slot } => {
-                    let leased = r.take_slot(slot)
+                    let leased = ui.app.Runner.take_slot(mut r, slot)
                     if move leased is .Some(lw) {
-                        defer r.restore_slot(slot, move lw)
+                        defer ui.app.Runner.restore_slot(mut r, slot, move lw)
                         match lw.id {
                             .Result => result(text, color, mut lw.session.scene.draft)
                             .Cover { index } => {
@@ -170,10 +174,10 @@ pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
                             }
                         }
                     }
-                    pump = r.after_draw()
+                    pump = ui.app.Runner.after_draw(mut r)
                 }
                 .On { slot, msg } => {
-                    let sink = r.begin_on_any(slot)
+                    let sink = ui.app.Runner.begin_on_any(mut r, slot)
                     match msg {
                         .Hover { .. } => hover = .Some(msg)
                         .Pick { index, px, py } => {
@@ -183,7 +187,7 @@ pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
                                 text = "${hex(color)} at $px, $py on ${shots[at].name}"
                                 shots = [] // frees the pictures and takes the covers down
                                 hover = .None
-                                r.wake_now()
+                                ui.app.Runner.wake_now(mut r)
                             }
                         }
                         .Cancel => {
@@ -191,11 +195,11 @@ pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
                                 text = "Cancelled."
                                 shots = []
                                 hover = .None
-                                r.wake_now()
+                                ui.app.Runner.wake_now(mut r)
                             }
                         }
                     }
-                    pump = r.end_on_any(slot, move sink)
+                    pump = ui.app.Runner.end_on_any(mut r, slot, move sink)
                 }
                 .ShellChange { .. } => {
                     pump = .Done
