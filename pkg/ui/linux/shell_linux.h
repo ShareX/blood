@@ -8,6 +8,9 @@
 #include "../ui_inbox.h"
 #include "ui_drop_linux.h"
 
+// FORK PATCH: #10: `Window.open_cover` passes this flag, with the display index in bits 32..63.
+#define UI_WINDOW_COVER 0x10000u
+
 #if UI_LINUX_HAS_SHELL
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
@@ -117,6 +120,9 @@ typedef struct LinuxShell {
     bool          is_panel;
     bool          is_overlay;
     bool          no_key;
+    // FORK PATCH: #10: a picking surface that covers display `cover_display`.
+    bool          is_cover;
+    uint32_t      cover_display;
     bool          ignores_mouse;
     bool          activating;
     uint64_t      next_tick_ns;

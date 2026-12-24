@@ -647,6 +647,12 @@ UI_LINUX_INTERNAL void compose_reset(LinuxShell *s) {
 // Feeds one pressed key to the Compose state; true when a sequence took it. A key that breaks a
 // sequence types nothing, as in Xlib.
 static bool compose_key(LinuxShell *s, xkb_keysym_t sym, uint32_t mods, bool is_repeat, uint64_t ts) {
+    // FORK PATCH: #10: Escape on a picking surface asks to close it, so it always gives the screen
+    // back. It is here, ahead of every other key rule, because this takes the key before them.
+    if (s->is_cover && sym == XKB_KEY_Escape) {
+        if (!is_repeat) push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = ts });
+        return true;
+    }
     if (!s->compose) return false;
     if (is_repeat) return s->compose_held;
     // Shift, AltGr and the other modifiers are ignored here and leave the sequence open.
@@ -828,6 +834,9 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
     bool start_hidden = (kind & UI_WINDOW_START_HIDDEN) != 0;
     s->is_overlay = base_kind == UI_WINDOW_OVERLAY_HUD;
     s->is_panel = base_kind == UI_WINDOW_FLOATING_PANEL || s->is_overlay;
+    // FORK PATCH: #10: picking surface.
+    s->is_cover = (kind & UI_WINDOW_COVER) != 0;
+    s->cover_display = (uint32_t)(kind >> 32);
     s->no_key = (kind & UI_WINDOW_NO_KEY) != 0 || s->is_overlay;
     s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0;
     s->activating = (kind & UI_WINDOW_ACTIVATING) != 0 && !s->no_key;
@@ -891,7 +900,8 @@ uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uin
         destroy_shell(s, false);
         return 0uLL;
     }
-    if (s->is_panel && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
+    // FORK PATCH: #10: a picking surface is opaque.
+    if (s->is_panel && !s->is_cover && (s->kind == UI_SURFACE_WAYLAND || s->x11_argb_colormap)) {
         ui_gpu_enable_transparency(s->gpu);
     }
     ui_gpu_set_theme(s->gpu, s->theme_light);

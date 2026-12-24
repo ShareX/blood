@@ -921,7 +921,11 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
                 } else {
                     decl_spec.kind.surface_mode(start_hidden)
                 }
-                let sh = ui.Window.open(sz.w, sz.h, title_s, decl_spec.theme, mode)
+                // FORK PATCH: #10: a declared picking surface.
+                let sh = match decl_spec.cover {
+                    .Some(display) if !r.headless => ui.Window.open_cover(display, title_s, decl_spec.theme)
+                    _ => ui.Window.open(sz.w, sz.h, title_s, decl_spec.theme, mode)
+                }
                 if !sh.is_open() {
                     r.open_errs.push(ui.app.OpenError<WinId> { id: decl_id })
                 } else {

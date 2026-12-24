@@ -1266,6 +1266,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     s->scale = (float)sc;
     s->wl_buffer_scale = 1;
 
+    // FORK PATCH: #10: never cover some other display than the one asked for.
+    if (s->is_cover && s->cover_display >= s->out_n) goto fail;
     s->wl_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->wl_surf) goto fail;
     wl_surface_add_listener(s->wl_surf, &wl_surf_l, s);
@@ -1280,6 +1282,14 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
             .keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND,
             .output = UINT32_MAX,
         };
+        // FORK PATCH: #10: a picking surface fills its display above everything and takes the keys.
+        if (s->is_cover) reg->request = (LayerRequest){
+            .layer = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+            .anchors = 15u,
+            .zone = -1,
+            .keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE,
+            .output = s->cover_display,
+        };
         uint32_t index = reg->request.output;
         struct wl_output *output = index < s->out_n ? s->wl_out[index] : NULL;
         reg->surface = zwlr_layer_shell_v1_get_layer_surface(reg->manager, s->wl_surf,
@@ -1288,6 +1298,11 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
         layer_apply(s, reg);
     } else if (!create_toplevel(s, reg->app_id)) {
         goto fail;
+    }
+    // FORK PATCH: #10: without layer-shell (GNOME), cover the display with a fullscreen toplevel.
+    if (s->is_cover && !reg->manager) {
+        s->fullscreen = true;
+        xdg_toplevel_set_fullscreen(s->xdg_top, s->wl_out[s->cover_display]);
     }
 #if UI_LINUX_HAS_TEXT_INPUT
     if (!s->no_key && s->ti_mgr && s->wl_seat) {
