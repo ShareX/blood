@@ -1708,7 +1708,8 @@ static bool fill_win_display_metrics(HMONITOR mon, HWND fallback_hwnd, UiDisplay
         (float)(mi.rcWork.bottom - mi.rcWork.top) / scale,
     };
     out->scale = scale;
-    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN
+    // FORK PATCH: #6: Windows always knows the primary monitor and the work area.
+    out->flags = UI_DISPLAY_TOP_LEFT_ORIGIN | UI_DISPLAY_HAS_PRIMARY | UI_DISPLAY_HAS_WORK_AREA
                | ((mi.dwFlags & MONITORINFOF_PRIMARY) != 0u ? UI_DISPLAY_IS_PRIMARY : 0u);
     return true;
 }
@@ -3852,18 +3853,90 @@ uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out, uint64_t out_cap) {
     return 0uLL;
 }
 
-// FORK PATCH: #4: multi-display enumeration and targeted fullscreen are Linux-only for now.
+// FORK PATCH: #6: multi-display enumeration and targeted fullscreen on Windows.
+#define WIN_MAX_DISPLAYS 16u
+typedef struct WinDisplayList {
+    HMONITOR mon[WIN_MAX_DISPLAYS];
+    uint32_t n;
+} WinDisplayList;
+
+static BOOL CALLBACK win_collect_display(HMONITOR mon, HDC dc, LPRECT rc, LPARAM lp) {
+    (void)dc; (void)rc;
+    WinDisplayList *l = (WinDisplayList *)lp;
+    if (l->n < WIN_MAX_DISPLAYS) l->mon[l->n++] = mon;
+    return TRUE;
+}
+
+static void win_list_displays(WinDisplayList *l) {
+    memset(l, 0, sizeof(*l));
+    (void)EnumDisplayMonitors(NULL, NULL, win_collect_display, (LPARAM)l);
+}
+
 uint64_t blood_ui_displays(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
-    (void)host; (void)out; (void)out_cap;
-    return 0uLL;
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->hwnd) return 0uLL;
+    WinDisplayList l;
+    win_list_displays(&l);
+    for (uint32_t i = 0u; out && i < l.n && (uint64_t)i < out_cap; i++) {
+        if (!fill_win_display_metrics(l.mon[i], s->hwnd, &out[i])) return 0uLL;
+    }
+    return l.n;
 }
+
+// Windows' own name without the device prefix: "\\\\.\\DISPLAY1" gives "DISPLAY1".
 uint64_t blood_ui_display_name(uint64_t host, uint64_t display_index, uint8_t *out, uint64_t out_cap) {
-    (void)host; (void)display_index; (void)out; (void)out_cap;
-    return 0uLL;
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !out) return 0uLL;
+    WinDisplayList l;
+    win_list_displays(&l);
+    if (display_index >= l.n) return 0uLL;
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(l.mon[display_index], (MONITORINFO *)&mi)) return 0uLL;
+    const wchar_t *name = mi.szDevice;
+    if (wcsncmp(name, L"\\\\.\\", 4u) == 0) name += 4;
+    char buf[CCHDEVICENAME * 4];
+    int len = WideCharToMultiByte(CP_UTF8, 0, name, -1, buf, (int)sizeof(buf), NULL, NULL);
+    if (len <= 1 || (uint64_t)(len - 1) > out_cap) return 0uLL;
+    memcpy(out, buf, (size_t)(len - 1));
+    return (uint64_t)(len - 1);
 }
+
 uint64_t blood_ui_set_fullscreen_on(uint64_t host, uint64_t enable, uint64_t display_index) {
-    (void)host; (void)enable; (void)display_index;
-    return 0uLL;
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || s->is_panel || !s->hwnd) return 0uLL;
+    if (enable == 0uLL) {
+        if (!s->fullscreen) return 1uLL;
+        WINDOWPLACEMENT back = s->saved_placement;
+        if (toggle_fullscreen_shell(s) != 1uLL) return 0uLL;
+        // Crossing to a monitor with another scale resizes the window once; the second call restores its size.
+        (void)SetWindowPlacement(s->hwnd, &back);
+        return 1uLL;
+    }
+    WinDisplayList l;
+    win_list_displays(&l);
+    if (display_index >= l.n) return 0uLL;
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(l.mon[display_index], &mi)) return 0uLL;
+    bool entered = !s->fullscreen;
+    if (entered && toggle_fullscreen_shell(s) != 1uLL) return 0uLL;
+    // Twice for the same reason: WM_DPICHANGED resizes the window during the first move.
+    for (int pass = 0; pass < 2; pass++) {
+        if (ui_shell_core_is_closing(&s->core) || !s->hwnd) return 0uLL;
+        if (!SetWindowPos(
+                s->hwnd, HWND_TOP,
+                mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED)) {
+            if (entered && s->fullscreen) (void)toggle_fullscreen_shell(s);
+            return 0uLL;
+        }
+    }
+    return 1uLL;
 }
 
 // 43. blood_ui_ime_commit
