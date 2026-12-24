@@ -2295,8 +2295,17 @@ uint64_t blood_ui_now_ns(void) {
 
 static void close_shell_discard(void *ptr) { destroy_shell((WinShell *)ptr, false); }
 
+// FORK PATCH: #8: a window program started from Explorer has no use for a console. Windows 11 24H2 and later
+// never opens one when the manifest says consoleAllocationPolicy=detached; older Windows opens one, and
+// this lets it go. A console shared with a terminal or script (more than one process) is kept.
+static void release_own_console(void) {
+    DWORD pids[2];
+    if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
+}
+
 // 2. blood_ui_open
 uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
+    release_own_console();
     ensure_win_init();
     WinShell *s = calloc(1u, sizeof(WinShell));
     if (!s) return 0uLL;
