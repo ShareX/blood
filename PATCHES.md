@@ -24,6 +24,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Not reported |
 | 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361`, `368a6e33` | Not reported |
 | 11 | `pkg/ui/desktop`, `pkg/ui/linux/clip_host_linux.h` | A program could read only text, files and PNG from the clipboard, not see or read its other formats. | ShareX Blood clipboard-viewer | `7ee678db` | Not reported |
+| 12 | `pkg/ui/linux` (`text_fallback_linux.h`, drawing and measuring) | A character in neither the text's face nor DejaVu Sans or Noto Sans, such as Japanese, Korean or Chinese, was drawn as a box. | ShareX Blood qr-code | `d14af8d4` | Not reported |
 
 ## Details
 
@@ -104,6 +105,16 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     `pkg/ui/desktop/desktop_tests.blood`; the X11 one builds `linux/clip_formats_test_linux.c` against a private
     Xvfb, must be run from the repository root, and passes without checking when `xvfb-run` or the xcb headers are
     missing. Run by hand on Hyprland. The Windows and macOS code is not compiled or run yet.
+
+12. On Linux, a character that neither the run's face nor the fixed fallback has now takes a face from
+    Fontconfig: the first face of its sorted `sans-serif` list whose `FC_CHARSET` has the character. Bitmap
+    and colour faces are left out, so colour emoji still need another face that has them. Drawing
+    (`text_linux.c`) and measuring (`wgpu_linux.c`) share the choice (`text_fallback_linux.h`), so carets and
+    selections stay on the glyphs. The list is made at the first such character; 256 recent answers are
+    kept, "no face has it" included, and drawing keeps 16 sized faces of its own. Text the run's face
+    covers does no more work than before. Shaping is still done in the run's face, so a script that needs
+    its own shaping rules (Arabic joining, Indic reordering) is not shaped. Test:
+    `pkg/ui/linux_shell_tests.blood`, "a character the main and fallback faces lack".
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
