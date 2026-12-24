@@ -9,6 +9,7 @@
 
 int32_t blood_linux_clip_set(const uint8_t *data, uint64_t len, uint32_t is_png);
 int32_t blood_linux_clip_get(uint32_t is_png, uint8_t **out, uint64_t *out_len);
+int32_t blood_linux_clip_own(const char *mime, uint8_t **out, uint64_t *out_len); // FORK PATCH: #11
 
 typedef struct UiClipPick {
     int level; // 0: owns files or an image, 1: focused, 2: has an input serial, 3: any window
@@ -173,4 +174,47 @@ int32_t blood_linux_clip_get(uint32_t is_png, uint8_t **out, uint64_t *out_len) 
     *out = raw;
     *out_len = len;
     return UI_CLIP_OK;
+}
+
+// FORK PATCH: #11: what a window of this thread is offering, so `ui.desktop` can read its own
+// selection without waiting on the thread that has to send it. 1 when such a window owns it.
+int32_t blood_linux_clip_own(const char *mime, uint8_t **out, uint64_t *out_len) {
+    if (!mime || !out || !out_len) return 0;
+    *out = NULL;
+    *out_len = 0uLL;
+    uint64_t handle = 0uLL;
+    UiHostBorrow borrow __attribute__((cleanup(ui_host_borrow_end))) = { .table = &g_shells };
+    LinuxShell *s = ui_clip_pick(&handle);
+    if (!s) return 0;
+    borrow.handle = handle;
+    borrow.ptr = s;
+    const UiClipPayload *payload = NULL;
+    const uint8_t *text = NULL;
+    size_t text_len = 0u;
+    if (s->kind == UI_SURFACE_WAYLAND) {
+        const WlClipState *cs = wl_clip_find(s);
+        if (!cs || !cs->owns_sel) return 0;
+        payload = cs->data;
+        text = cs->buf;
+        text_len = cs->len;
+    } else {
+        const X11ClipState *cs = x11_clip_find(s);
+        if (!cs || !cs->owns_sel) return 0;
+        payload = cs->data;
+        text = cs->buf;
+        text_len = cs->len;
+    }
+    const UiClipRep *rep = ui_clip_rep(payload, mime);
+    if (rep) {
+        text = rep->data;
+        text_len = rep->len;
+    } else if (payload || (strncmp(mime, "text/plain", 10u) != 0 && strcmp(mime, "UTF8_STRING") != 0
+                           && strcmp(mime, "STRING") != 0 && strcmp(mime, "TEXT") != 0)) {
+        return 1;
+    }
+    *out = malloc(text_len ? text_len : 1u);
+    if (!*out) return 1;
+    if (text_len) memcpy(*out, text, text_len);
+    *out_len = text_len;
+    return 1;
 }
