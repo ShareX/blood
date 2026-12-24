@@ -215,23 +215,25 @@ static void r_global(void *d, struct wl_registry *reg, uint32_t name, const char
 static void r_remove(void *d, struct wl_registry *reg, uint32_t name) { (void)d; (void)reg; (void)name; }
 static const struct wl_registry_listener registry_l = { .global = r_global, .global_remove = r_remove };
 
-// Dispatches until `*done`, never past `deadline`, so a stalled compositor cannot hang the caller.
+// Waits for the compositor and dispatches what it sent. False when the connection failed or
+// `deadline` passed, so a stalled compositor cannot hang the caller.
+static bool wl_step(struct wl_display *dpy, uint64_t deadline) {
+    if (wl_display_prepare_read(dpy) != 0) return wl_display_dispatch_pending(dpy) >= 0;
+    if (wl_display_flush(dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(dpy); return false; }
+    uint64_t t = now_ms();
+    struct pollfd p = { .fd = wl_display_get_fd(dpy), .events = POLLIN };
+    int got = t < deadline ? poll(&p, 1, (int)(deadline - t)) : 0;
+    if (got <= 0) {
+        bool again = got < 0 && errno == EINTR;
+        wl_display_cancel_read(dpy);
+        return again;
+    }
+    return wl_display_read_events(dpy) >= 0 && wl_display_dispatch_pending(dpy) >= 0;
+}
+
 static bool wl_pump(struct wl_display *dpy, const bool *done, uint64_t deadline) {
     while (!*done) {
-        while (wl_display_prepare_read(dpy) != 0) {
-            if (wl_display_dispatch_pending(dpy) < 0) return false;
-            if (*done) return true;
-        }
-        if (wl_display_flush(dpy) < 0 && errno != EAGAIN) { wl_display_cancel_read(dpy); return false; }
-        uint64_t t = now_ms();
-        struct pollfd p = { .fd = wl_display_get_fd(dpy), .events = POLLIN };
-        int got = t < deadline ? poll(&p, 1, (int)(deadline - t)) : 0;
-        if (got <= 0) {
-            wl_display_cancel_read(dpy);
-            if (got < 0 && errno == EINTR) continue;
-            return false;
-        }
-        if (wl_display_read_events(dpy) < 0 || wl_display_dispatch_pending(dpy) < 0) return false;
+        if (!wl_step(dpy, deadline)) return false;
     }
     return true;
 }
@@ -358,6 +360,9 @@ static void frame_copy(Output *o) {
 
 static void f_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t format, uint32_t w, uint32_t h, uint32_t stride) {
     Output *o = d;
+    // The copy already uses the accepted layout; a later offer must not change what is read back.
+    if (o->copying || o->failed) return;
+    if (o->offered && format_bpp(o->format) && !format_bpp(format)) return;
     o->format = format;
     o->w = w;
     o->h = h;
@@ -368,7 +373,9 @@ static void f_buffer(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t forma
 static void f_flags(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t flags) { (void)f; ((Output *)d)->flags = flags; }
 static void f_ready(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t hi, uint32_t lo, uint32_t ns) {
     (void)f; (void)hi; (void)lo; (void)ns;
-    ((Output *)d)->ready = true;
+    Output *o = d;
+    if (o->copying && o->map) o->ready = true;
+    else o->failed = true;
 }
 static void f_failed(void *d, struct zwlr_screencopy_frame_v1 *f) { (void)f; ((Output *)d)->failed = true; }
 static void f_damage(void *d, struct zwlr_screencopy_frame_v1 *f, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -388,8 +395,9 @@ static bool upright(Shot *sh, const Output *o) {
     uint32_t sw = o->w, sh_h = o->h;
     uint32_t dw = rotated(o->transform) ? sh_h : sw;
     uint32_t dh = rotated(o->transform) ? sw : sh_h;
-    if (!shot_alloc(sh, dw, dh)) return false;
     uint32_t bpp = format_bpp(o->format);
+    if (!o->map || !bpp || o->stride < sw * bpp || (size_t)o->stride * sh_h > o->map_len) return false;
+    if (!shot_alloc(sh, dw, dh)) return false;
     bool inverted = (o->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
     for (uint32_t y = 0; y < dh; y++) {
         for (uint32_t x = 0; x < dw; x++) {
@@ -425,15 +433,11 @@ static int read_screencopy(Wl *wl) {
             if (!o->ready) all = false;
         }
         if (all) break;
-        bool done = false;
-        struct wl_callback *cb = wl_display_sync(wl->dpy);
-        if (!cb) return unavailable("lost the Wayland connection");
-        wl_callback_add_listener(cb, &sync_l, &done);
-        bool ok = wl_pump(wl->dpy, &done, deadline);
-        wl_callback_destroy(cb);
-        if (!ok) return unavailable("the compositor did not deliver the screen picture in time");
+        if (!wl_step(wl->dpy, deadline)) return unavailable("the compositor did not deliver the screen picture in time");
     }
     for (uint32_t i = 0; i < wl->n; i++) {
+        // The layout can change while the copy runs.
+        if (wl->out[i].lw <= 0 || wl->out[i].lh <= 0) return unavailable("a display reports no size");
         shot_geometry(&g_shot[i], &wl->out[i], i);
         if (!upright(&g_shot[i], &wl->out[i])) return unavailable("not enough memory for the screen picture");
         g_shot[i].info.scale = (double)g_shot[i].info.pixel_w / g_shot[i].info.width_pt;
@@ -447,6 +451,7 @@ static int read_screencopy(Wl *wl) {
 #if SCREEN_HAS_PORTAL
 #define PORTAL_WAIT_MS 60000 // the portal may ask the user first
 #define PORTAL_MAX_FILE (512u * 1024u * 1024u)
+#define PORTAL_MAX_PIXELS (256u * 1024u * 1024u)
 
 static int portal_error(DBusError *e) {
     int status;
@@ -517,12 +522,13 @@ static int portal_response(DBusMessage *m, char *uri, size_t cap) {
         DBusMessageIter entry, var;
         const char *key = NULL, *value = NULL;
         dbus_message_iter_recurse(&dict, &entry);
+        if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING) continue;
         dbus_message_iter_get_basic(&entry, &key);
         if (!dbus_message_iter_next(&entry) || dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT) continue;
         dbus_message_iter_recurse(&entry, &var);
-        if (strcmp(key, "uri") != 0 || dbus_message_iter_get_arg_type(&var) != DBUS_TYPE_STRING) continue;
+        if (!key || strcmp(key, "uri") != 0 || dbus_message_iter_get_arg_type(&var) != DBUS_TYPE_STRING) continue;
         dbus_message_iter_get_basic(&var, &value);
-        if (strlen(value) >= cap) break;
+        if (!value || strlen(value) >= cap) break;
         snprintf(uri, cap, "%s", value);
         return SCREEN_OK;
     }
@@ -688,7 +694,8 @@ static int read_portal(Wl *wl) {
     size_t all_len = 0;
     status = unavailable("could not decode the portal screenshot");
     if (png_image_begin_read_from_memory(&img, file, len) && img.width > 0 && img.height > 0 &&
-        img.width <= SCREEN_MAX_DIM * 2u && img.height <= SCREEN_MAX_DIM * 2u) {
+        img.width <= SCREEN_MAX_DIM * 2u && img.height <= SCREEN_MAX_DIM * 2u &&
+        (uint64_t)img.width * img.height <= PORTAL_MAX_PIXELS) {
         img.format = PNG_FORMAT_RGBA;
         all_len = (size_t)img.width * img.height * 4u;
         all = malloc(all_len);
@@ -771,7 +778,7 @@ static int x11_grab(xcb_connection_t *c, const xcb_screen_t *scr, Shot *sh, int3
             pad = f.data->scanline_pad;
         }
     }
-    if (!red || !green || !blue || (bpp != 16 && bpp != 24 && bpp != 32) || !pad)
+    if (!red || !green || !blue || (bpp != 16 && bpp != 24 && bpp != 32) || (pad != 8 && pad != 16 && pad != 32))
         return unavailable("this X screen's color format is not handled");
     xcb_generic_error_t *err = NULL;
     xcb_get_image_reply_t *img = xcb_get_image_reply(c, xcb_get_image(c, XCB_IMAGE_FORMAT_Z_PIXMAP, scr->root,
