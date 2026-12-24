@@ -1,7 +1,7 @@
 # Our patches on Blood
 
-Base: upstream release `v0.0.21` (`37743b769c9addf5c6ed0357caede6d6e8979992`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.21+sharex.<N>` until the next upstream release.
-Check this list against the branch: `git log --first-parent --no-merges 37743b769c9addf5c6ed0357caede6d6e8979992..sharex`.
+Base: upstream release `v0.0.22` (`0d07ddcf89721ce27cff19f8a346029fc0f28937`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.22+sharex.<N>` until the next upstream release.
+Check this list against the branch: `git log --first-parent --no-merges 0d07ddcf89721ce27cff19f8a346029fc0f28937..sharex`.
 Each replay starts from the release tag. A merge that takes nothing (`-s ours`) then joins the old branch, so commits pinned earlier stay reachable and `sharex` is never force-pushed.
 
 This fork follows the grow-together skill in
@@ -13,16 +13,16 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-| 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `fdcff317` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
-| 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `873b153e` | Commented: [anomalyco/blood#166](https://github.com/anomalyco/blood/issues/166#issuecomment-8013238952) |
-| 3 | `pkg/ui` (`Style`, surface encoder) | The keyboard focus ring was always the theme text colour at 80%, so an app could not use its accent. | ShareX Blood shared theme | `9b7b0611` | Open: [anomalyco/blood#3155](https://github.com/anomalyco/blood/issues/3155) |
-| 4 | `pkg/ui` (display ABI, Linux Wayland/X11, stubs) | Windows could only inspect one display, lost fractional Wayland scale and connector names, and could not fullscreen onto a chosen display. | ShareX Blood monitor-test | `8af48520` | Commented: [anomalyco/blood#164](https://github.com/anomalyco/blood/issues/164#issuecomment-8013246025) |
-| 5 | `pkg/ui/desktop`, `pkg/ui/linux` | `ui.desktop` refused files and PNG images on the Linux clipboard. | ShareX Blood history | `68fdd21e` | Not reported |
-| 6 | `pkg/ui/win/shell_win.c` | The display calls of patch 4 returned nothing on Windows. | ShareX Blood monitor-test | `f05b630b`, `3cbc2cc1` | Not reported |
-| 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `e624c9ad`, `3cbc2cc1` | Not reported |
-| 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `947cf136`, `3cbc2cc1` | Not reported |
-| 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `45f4f537` | Not reported |
-| 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `b337823f`, `2ee45831` | Not reported |
+| 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `93c5139a` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
+| 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `b57524da` | Commented: [anomalyco/blood#166](https://github.com/anomalyco/blood/issues/166#issuecomment-8013238952) |
+| 3 | `pkg/ui` (`Style`, surface encoder) | The keyboard focus ring was always the theme text colour at 80%, so an app could not use its accent. | ShareX Blood shared theme | `673593c8` | Open: [anomalyco/blood#3155](https://github.com/anomalyco/blood/issues/3155) |
+| 4 | `pkg/ui` (display ABI, Linux Wayland/X11, stubs) | Windows could only inspect one display, lost fractional Wayland scale and connector names, and could not fullscreen onto a chosen display. | ShareX Blood monitor-test | `bf4269f7` | Commented: [anomalyco/blood#164](https://github.com/anomalyco/blood/issues/164#issuecomment-8013246025) |
+| 5 | `pkg/ui/desktop`, `pkg/ui/linux` | `ui.desktop` refused files and PNG images on the Linux clipboard. | ShareX Blood history | `2068fc65` | Not reported |
+| 6 | `pkg/ui/win/shell_win.c` | The display calls of patch 4 returned nothing on Windows. | ShareX Blood monitor-test | `0ed4be65`, `bb857ac1` | Not reported |
+| 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `613a6090`, `bb857ac1` | Not reported |
+| 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `6e1043cd`, `bb857ac1` | Not reported |
+| 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Not reported |
+| 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361` | Not reported |
 
 ## Details
 
