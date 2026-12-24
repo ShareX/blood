@@ -1187,6 +1187,10 @@ static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events,
     return true;
 }
 
+// FORK PATCH: #10: picking surface (defined with the monitor query below).
+static bool x11_cover_rect(LinuxShell *s, int32_t rect[4]);
+static void x11_cover_take_input(LinuxShell *s);
+
 UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     int screen_num = 0;
     s->xcb = xcb_connect(NULL, &screen_num);
@@ -1220,8 +1224,15 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     if (!s->ignores_mouse) {
         ev_mask |= XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION;
     }
-    bool override_redirect = s->no_key || s->is_overlay;
-    xcb_visualid_t argb = s->is_panel ? x11_argb_visual(scr) : XCB_NONE;
+    // FORK PATCH: #10: a picking surface skips the window manager and takes one monitor's rectangle.
+    int32_t cover[4] = { 0 };
+    if (s->is_cover) {
+        if (!x11_cover_rect(s, cover)) return false;
+        s->w_pt = (uint32_t)cover[2];
+        s->h_pt = (uint32_t)cover[3];
+    }
+    bool override_redirect = s->no_key || s->is_overlay || s->is_cover;
+    xcb_visualid_t argb = s->is_panel && !s->is_cover ? x11_argb_visual(scr) : XCB_NONE;
     bool created = argb && x11_create_window(s, scr, ev_mask, override_redirect, argb);
     if (!created && !x11_create_window(s, scr, ev_mask, override_redirect, XCB_NONE)) return false;
     uint32_t tlen = (uint32_t)strlen(s->title);
@@ -1284,6 +1295,11 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
         }
     }
     x11_set_identity(s);
+    // FORK PATCH: #10
+    if (s->is_cover) {
+        uint32_t at[3] = { (uint32_t)cover[0], (uint32_t)cover[1], XCB_STACK_MODE_ABOVE };
+        xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_STACK_MODE, at);
+    }
     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
     xcb_flush(s->xcb);
     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
@@ -1527,6 +1543,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         } else if (type == XCB_EXPOSE) {
             const xcb_expose_event_t *ex = (const xcb_expose_event_t *)ev;
             if (ex->window == s->xwin && ex->count == 0u) exposed = true;
+            if (ex->window == s->xwin && s->is_cover) x11_cover_take_input(s); // FORK PATCH: #10
         } else if (type == XCB_MAP_NOTIFY) {
             const xcb_map_notify_event_t *mn = (const xcb_map_notify_event_t *)ev;
             if (mn->window == s->xwin) exposed = true;
@@ -2023,6 +2040,39 @@ static uint64_t x11_query_monitors(LinuxShell *s, X11MonInfo *out, uint64_t out_
     (void)out; (void)out_cap;
     return 0u;
 #endif
+}
+
+// FORK PATCH: #10: monitor `cover_display` as x, y, width, height in root pixels.
+static bool x11_cover_rect(LinuxShell *s, int32_t rect[4]) {
+    X11MonInfo mons[MAX_OUTPUTS];
+    uint64_t total = x11_query_monitors(s, mons, MAX_OUTPUTS);
+    if (total == 0u && s->cover_display == 0u) {
+        rect[0] = rect[1] = 0;
+        rect[2] = (int32_t)s->xscr_w;
+        rect[3] = (int32_t)s->xscr_h;
+        return true;
+    }
+    if (s->cover_display >= total || s->cover_display >= MAX_OUTPUTS) return false;
+    const X11MonInfo *m = &mons[s->cover_display];
+    rect[0] = m->x;
+    rect[1] = m->y;
+    rect[2] = m->w;
+    rect[3] = m->h;
+    return true;
+}
+
+// FORK PATCH: #10: an override-redirect window gets no keys by itself. The server drops the grab
+// when the window goes away, however the program ends. Also reports where the pointer already is.
+static void x11_cover_take_input(LinuxShell *s) {
+    free(xcb_grab_keyboard_reply(s->xcb, xcb_grab_keyboard(s->xcb, 0, s->xwin, XCB_CURRENT_TIME,
+        XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC), NULL));
+    xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_POINTER_ROOT, s->xwin, XCB_CURRENT_TIME);
+    xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xwin), NULL);
+    if (p && p->win_x >= 0 && p->win_y >= 0 && (uint32_t)p->win_x < s->w_pt && (uint32_t)p->win_y < s->h_pt) {
+        push_point(s, EV_MOVE, x11_pointer_mods(s, p->mask), p->win_x, p->win_y);
+    }
+    free(p);
+    xcb_flush(s->xcb);
 }
 
 UI_LINUX_INTERNAL uint64_t x11_list_displays(LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap) {

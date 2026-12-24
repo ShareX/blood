@@ -111,6 +111,10 @@ pub struct WindowSpec {
     pub motion: ui.MotionPref = ui.MotionPref.Full
     pub screen_share_private: bool = false
     pub capacity: u64 = 256u64
+    // FORK PATCH: #10
+    /// Makes this a picking surface over display `cover` (`Window.open_cover`); `kind` then only
+    /// matters in headless runs. Fixed once the window is open.
+    pub cover: Option<u32> = .None
 }
 
 /// Value equality for `ui.tokens.Theme` (`Theme` does not currently derive `Eq`).
@@ -129,6 +133,7 @@ impl std.Eq for ui.app.WindowSpec {
             && a.motion == b.motion
             && a.capacity == b.capacity
             && a.screen_share_private == b.screen_share_private
+            && a.cover == b.cover // FORK PATCH: #10
     }
 }
 
