@@ -67,6 +67,7 @@ typedef struct WlClipOffer {
     char                  mime[WL_CLIP_MIME_CAP];
     int                   rank;
     bool                  uris;
+    bool                  png; // FORK PATCH: #5
 } WlClipOffer;
 
 typedef struct WlClipState {
@@ -93,6 +94,11 @@ typedef struct WlClipState {
     uint8_t                       *pend;
     size_t                         pend_len;
     uint64_t                       pend_ns;
+    // FORK PATCH: #5: files or PNG we offer, what the selection offers, and the window's thread.
+    UiClipPayload                 *data;
+    bool                           sel_uris;
+    bool                           sel_png;
+    pthread_t                      thread;
 } WlClipState;
 
 static pthread_mutex_t g_wl_clip_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -137,6 +143,7 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     if (cs->mgr) { wl_data_device_manager_destroy(cs->mgr); cs->mgr = NULL; }
     free(cs->buf);
     free(cs->pend);
+    ui_clip_unref(cs->data); // FORK PATCH: #5
     memset(cs, 0, sizeof(*cs));
 }
 
@@ -151,6 +158,7 @@ static WlClipState *wl_clip_acquire(const LinuxShell *s) {
     if (slot) {
         wl_clip_destroy_slot(slot);
         slot->owner = s;
+        slot->thread = pthread_self(); // FORK PATCH: #5
     }
     pthread_mutex_unlock(&g_wl_clip_mu);
     return slot;
@@ -208,11 +216,14 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
         if (cs->pending_offers[i].offer == offer) {
             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
             if (strcmp(mime, UI_DROP_MIME) == 0) cs->pending_offers[i].uris = true;
+            if (strcmp(mime, UI_CLIP_PNG_MIME) == 0) cs->pending_offers[i].png = true; // FORK PATCH: #5
             return;
         }
     }
     if (cs->sel_offer == offer) {
         wl_clip_record_mime(cs->sel_mime, WL_CLIP_MIME_CAP, &cs->sel_rank, mime);
+        if (strcmp(mime, UI_DROP_MIME) == 0) cs->sel_uris = true; // FORK PATCH: #5
+        if (strcmp(mime, UI_CLIP_PNG_MIME) == 0) cs->sel_png = true;
     }
 }
 static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
@@ -350,8 +361,15 @@ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_
     cs->sel_mime[0] = '\0';
     cs->sel_rank = 0;
     wl_clip_clear_pend(cs);
+    cs->sel_uris = false; // FORK PATCH: #5
+    cs->sel_png = false;
     if (id) {
         cs->sel_offer = id;
+        for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+            if (cs->pending_offers[i].offer != id) continue;
+            cs->sel_uris = cs->pending_offers[i].uris;
+            cs->sel_png = cs->pending_offers[i].png;
+        }
         (void)wl_clip_take_pending(cs, id, cs->sel_mime, &cs->sel_rank);
     }
     if (!cs->owns_sel) {
@@ -418,6 +436,11 @@ static void wl_clip_write_fd(int fd, const uint8_t *data, size_t nbytes) {
 static void wl_clip_ds_target(void *d, struct wl_data_source *src, const char *mime) { (void)d; (void)src; (void)mime; }
 static void wl_clip_ds_send(void *d, struct wl_data_source *src, const char *mime, int32_t fd) {
     WlClipState *cs = (WlClipState *)d;
+    // FORK PATCH: #5: files and images are sent from their own thread, which closes the fd.
+    if (cs && cs->src == src && cs->data) {
+        ui_clip_send(cs->data, ui_clip_rep(cs->data, mime), fd);
+        return;
+    }
     if (cs && cs->src == src && cs->buf && cs->len > 0u && wl_clip_mime_rank(mime) > 0) {
         wl_clip_write_fd(fd, cs->buf, cs->len);
     }
@@ -432,6 +455,8 @@ static void wl_clip_ds_cancelled(void *d, struct wl_data_source *src) {
         free(cs->buf);
         cs->buf = NULL;
         cs->len = 0u;
+        ui_clip_unref(cs->data); // FORK PATCH: #5
+        cs->data = NULL;
     }
     if (src) wl_data_source_destroy(src);
 }
@@ -1589,6 +1614,8 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
     if (!cs) cs = wl_clip_acquire(s);
     if (!cs) return 0uLL;
     if (nbytes == 0u) {
+        ui_clip_unref(cs->data); // FORK PATCH: #5
+        cs->data = NULL;
         ui_linux_scrub(cs->buf, cs->len);
         free(cs->buf);
         cs->buf = NULL;
@@ -1617,6 +1644,8 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_write(LinuxShell *s, const uint8_t 
     uint8_t *dup = malloc(nbytes);
     if (!dup) return 0uLL;
     memcpy(dup, text, nbytes);
+    ui_clip_unref(cs->data); // FORK PATCH: #5
+    cs->data = NULL;
     free(cs->buf);
     cs->buf = dup;
     cs->len = nbytes;
@@ -1743,6 +1772,70 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
     uint64_t ret = wl_clip_copy_out(tmp, got_len, out, cap);
     free(tmp);
     return ret;
+}
+
+// FORK PATCH: #5: claims the selection for files or a PNG with the window's latest input serial.
+// Takes the caller's reference to `p` on success.
+static bool wayland_clip_set(LinuxShell *s, UiClipPayload *p) {
+    if (!s->wl_dpy || wl_display_get_error(s->wl_dpy) != 0) return false;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->mgr || !cs->dev || !cs->has_serial) return false;
+    struct wl_data_source *src = wl_data_device_manager_create_data_source(cs->mgr);
+    if (!src) return false;
+    wl_data_source_add_listener(src, &wl_clip_ds_l, cs);
+    for (uint32_t i = 0u; i < p->n; i++) wl_data_source_offer(src, p->rep[i].mime);
+    struct wl_data_source *old = cs->src;
+    cs->src = src;
+    cs->owns_sel = true;
+    cs->has_local = true;
+    wl_clip_clear_pend(cs);
+    // Our own text paste of a file list gives the paths; of an image, nothing.
+    free(cs->buf);
+    cs->buf = NULL;
+    cs->len = 0u;
+    const UiClipRep *text = ui_clip_rep(p, "text/plain");
+    if (text && text->len <= WL_CLIP_MAX && (cs->buf = malloc(text->len)) != NULL) {
+        memcpy(cs->buf, text->data, text->len);
+        cs->len = text->len;
+    }
+    ui_clip_unref(cs->data);
+    cs->data = p;
+    wl_data_device_set_selection(cs->dev, src, cs->last_serial);
+    if (old) wl_data_source_destroy(old);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+    return true;
+}
+
+// Reads one type of another app's selection. `*out` stays NULL when it offers none.
+// Returns false when the source failed, stalled or sent more than `cap`.
+static bool wayland_clip_get(LinuxShell *s, const char *mime, size_t cap, uint8_t **out, size_t *len) {
+    *out = NULL;
+    *len = 0u;
+    if (!s->wl_dpy || wl_display_get_error(s->wl_dpy) != 0) return false;
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs) return false;
+    if (wl_display_dispatch_pending(s->wl_dpy) < 0 || !wayland_wait(s, 0, 0) || wl_display_dispatch_pending(s->wl_dpy) < 0) {
+        shell_die(s);
+        return false;
+    }
+    if (cs->owns_sel || cs->has_local) return true; // our text; files and PNG are answered by the caller
+    bool offered = strcmp(mime, UI_CLIP_PNG_MIME) == 0 ? cs->sel_png : cs->sel_uris;
+    if (!cs->sel_offer || !offered) return true;
+    int fds[2];
+    if (pipe(fds) != 0) return false;
+    int fl = fcntl(fds[0], F_GETFL, 0);
+    if (fl < 0 || fcntl(fds[0], F_SETFL, fl | O_NONBLOCK) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    wl_data_offer_receive(cs->sel_offer, mime, fds[1]);
+    close(fds[1]);
+    bool ok = (wl_display_flush(s->wl_dpy) >= 0 || errno == EAGAIN) && ui_clip_read_all(fds[0], cap, out, len);
+    close(fds[0]);
+    return ok;
 }
 
 #else

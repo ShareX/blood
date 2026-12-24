@@ -672,6 +672,8 @@ static bool compose_key(LinuxShell *s, xkb_keysym_t sym, uint32_t mods, bool is_
     return s->compose_held;
 }
 
+#include "clip_linux.h" // FORK PATCH: #5
+
 static inline uint32_t linux_key_event_mods(uint32_t mods, bool is_repeat) {
     return is_repeat ? (mods | MOD_REPEAT) : mods;
 }
@@ -2510,6 +2512,8 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     if (s->kind == UI_SURFACE_XCB) return x11_clipboard_write(s, text, (size_t)len);
     return 0uLL;
 }
+
+#include "clip_host_linux.h" // FORK PATCH: #5
 
 
 #else

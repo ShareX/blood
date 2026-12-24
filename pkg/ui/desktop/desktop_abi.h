@@ -2,6 +2,7 @@
  *
  * Implemented on macOS in `mac/desktop_mac.m` and stubbed (returning
  * `BLOOD_DESKTOP_ERR_UNSUPPORTED`) on Linux and Windows in `desktop_stub.c`.
+ * FORK PATCH: #5: on Linux the four clipboard calls work while a `ui` window is open.
  * Blood validates inputs (including strict URL scheme filtering and embedded
  * NUL checks) before crossing FFI; the macOS implementation repeats length,
  * overflow, NUL, and scheme checks as defense-in-depth.
