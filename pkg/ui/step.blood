@@ -1740,7 +1740,8 @@ priv enum ProbeRole {
     MoveHover { target: InputTarget, x: f32, y: f32 }
     UpCaptured { target: InputTarget, button: ui.Button, started_on_top: bool, x: f32, y: f32 }
     CancelCaptured
-    Wheel { x: f32, y: f32 }
+    /// `before` is the route row of the probed handler; a `.Pass` asks the next handler under it.
+    Wheel { x: f32, y: f32, before: u64 }
     Key
     Composing { key: u64, empty: bool }
     CommitText { key: u64 }
@@ -2044,6 +2045,21 @@ priv fn start_probe<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, key: u64, rol
     d.phase = .AfterInputProbe
     ui.begin_input_request(mut w, key, move event)
     .Draw
+}
+
+/// Offers a wheel or pan event to the nearest `on_input` handler below route row `before`.
+///
+/// Returns `.None` when no handler is left, so the caller lets the scroll view take the event.
+priv fn start_wheel_probe<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input, before: u64) -> Option<Pump<Msg>> from {} {
+    let (x, y, dx, dy, precise): (f32, f32, f32, f32, bool) = match ev {
+        .Wheel { x, y, dy, dx, precise, .. } => (x, y, dx, dy, precise)
+        .Pan { x, y, dy } => (x, y, 0.0, dy, true)
+        _ => return .None
+    }
+    let .Some((p, rect, idx)) = w.pick_input_below(x, y, before) else { return .None }
+    let meta = d.input_meta
+    w.input_stashed = .Some(clone_input(ev))
+    .Some(start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y, before: idx }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns)))
 }
 
 priv fn try_sync_input_focus<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Option<Pump<Msg>> from {} {
@@ -2924,22 +2940,9 @@ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: u
             let p = apply_input_plan(mut d, mut w, move plan)
             return (move d, move p)
         }
-        ui.Input.Wheel { x, y, dy, dx, precise, .. } => {
-            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
-                w.input_stashed = .Some(clone_input(ev))
-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx, dy, precise }, x, y, rect, meta.mods, meta.time_ns))
-                return (move d, move pr)
-            }
-            let plan = ui.input_begin(mut w, ev, serial)
-            let p = apply_input_plan(mut d, mut w, move plan)
-            return (move d, move p)
-        }
-        ui.Input.Pan { x, y, dy } => {
-            if w.pick_input_below(x, y, w.pointer_routes_len()) is .Some((p, rect, _)) {
-                w.input_stashed = .Some(clone_input(ev))
-                let pr = start_probe(mut d, mut w, p.target.owner.key, .Wheel { x, y }, make_pos_ev(.Wheel { dx: 0.0, dy, precise: true }, x, y, rect, meta.mods, meta.time_ns))
-                return (move d, move pr)
-            }
+        ui.Input.Wheel { .. } | ui.Input.Pan { .. } => {
+            let before = w.pointer_routes_len()
+            if start_wheel_probe(mut d, mut w, ev, before) is .Some(p) { return (move d, move p) }
             let plan = ui.input_begin(mut w, ev, serial)
             let p = apply_input_plan(mut d, mut w, move plan)
             return (move d, move p)
@@ -3281,7 +3284,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                         return .On { msg: move msg }
                     }
                 }
-                .Wheel { x, y } => {
+                .Wheel { x, y, before } => {
                     if handled {
                         w.input_stashed = .None
                         w.eph.pointer_x = x
@@ -3293,6 +3296,7 @@ fn InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Ms
                     } else {
                         let st = std.mem.replace(mut w.input_stashed, .None)
                         if st is .Some(ev) {
+                            if start_wheel_probe(mut d, mut w, ev, before) is .Some(p) { return p }
                             let plan = ui.input_begin(mut w, ev, d.input_serial)
                             return apply_input_plan(mut d, mut w, move plan)
                         }
