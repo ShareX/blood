@@ -31,6 +31,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h> // FORK PATCH: #11
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -1386,4 +1387,125 @@ int32_t blood_ui_desktop_poll_notification_click(uint64_t *out_token, uint64_t *
     *out_len = 0u;
     // Windows toast click activation requires an AppUserModelID and host HWND / TrayHost.
     return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+}
+
+// FORK PATCH: #11: every clipboard format, clear and change number.
+
+static const char *const desktop_cf_names[18] = {
+    NULL, "CF_TEXT", "CF_BITMAP", "CF_METAFILEPICT", "CF_SYLK", "CF_DIF", "CF_TIFF", "CF_OEMTEXT",
+    "CF_DIB", "CF_PALETTE", "CF_PENDATA", "CF_RIFF", "CF_WAVE", "CF_UNICODETEXT", "CF_ENHMETAFILE",
+    "CF_HDROP", "CF_LOCALE", "CF_DIBV5",
+};
+
+// GDI handles rather than global memory: listed, but there are no bytes to read.
+static bool desktop_cf_is_handle(UINT f) {
+    return f == CF_BITMAP || f == CF_PALETTE || f == CF_METAFILEPICT || f == CF_ENHMETAFILE
+        || f == CF_OWNERDISPLAY || f == CF_DSPBITMAP || f == CF_DSPMETAFILEPICT || f == CF_DSPENHMETAFILE
+        || (f >= CF_GDIOBJFIRST && f <= CF_GDIOBJLAST);
+}
+
+// Writes the NUL-terminated UTF-8 name of `f`; returns its length.
+static size_t desktop_cf_name(UINT f, char *out, size_t cap) {
+    if (f > 0u && f < 18u) return (size_t)snprintf(out, cap, "%s", desktop_cf_names[f]);
+    wchar_t wname[256];
+    int wlen = f >= 0xC000u ? GetClipboardFormatNameW(f, wname, 256) : 0;
+    if (wlen > 0) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wname, wlen, out, (int)cap - 1, NULL, NULL);
+        if (n > 0) {
+            out[n] = '\0';
+            return (size_t)n;
+        }
+    }
+    return (size_t)snprintf(out, cap, "CF_0x%04X", f);
+}
+
+static bool desktop_cf_open(void) {
+    // Another program may hold the clipboard for a moment.
+    for (int i = 0; i < 10; i++) {
+        if (OpenClipboard(NULL)) return true;
+        Sleep(10);
+    }
+    return false;
+}
+
+int32_t blood_ui_desktop_clipboard_formats(uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_token = 0u;
+    *out_len = 0u;
+    if (!desktop_cf_open()) return BLOOD_DESKTOP_ERR_FAILED;
+    size_t cap = 256u * BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES, len = 0u;
+    uint8_t *joined = (uint8_t *)malloc(cap);
+    UINT f = 0u;
+    for (int i = 0; joined != NULL && i < 256 && (f = EnumClipboardFormats(f)) != 0u; i++) {
+        char name[BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES];
+        size_t n = desktop_cf_name(f, name, sizeof(name));
+        if (n == 0u || n >= sizeof(name) || len + n + 1u > cap) continue;
+        if (len) joined[len++] = 0u;
+        memcpy(joined + len, name, n);
+        len += n;
+    }
+    CloseClipboard();
+    if (joined == NULL) return BLOOD_DESKTOP_ERR_FAILED;
+    return desktop_slot_store_owned(joined, len, cap, out_token, out_len) ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
+}
+
+int32_t blood_ui_desktop_clipboard_read_format(
+    const uint8_t *name, uint64_t name_len, uint64_t max_bytes,
+    uint64_t *out_token, uint64_t *out_len, uint32_t *out_flags
+) {
+    if (name == NULL || name_len == 0u || name_len >= BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES || out_token == NULL
+        || out_len == NULL || out_flags == NULL || out_token == out_len
+        || max_bytes > BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES || memchr(name, 0, (size_t)name_len) != NULL)
+        return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_token = 0u;
+    *out_len = 0u;
+    *out_flags = 0u;
+    char want[BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES];
+    memcpy(want, name, (size_t)name_len);
+    want[name_len] = '\0';
+    if (!desktop_cf_open()) return BLOOD_DESKTOP_ERR_FAILED;
+    UINT f = 0u;
+    while ((f = EnumClipboardFormats(f)) != 0u) {
+        char have[BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES];
+        (void)desktop_cf_name(f, have, sizeof(have));
+        if (strcmp(have, want) == 0) break;
+    }
+    if (f == 0u) {
+        CloseClipboard();
+        return BLOOD_DESKTOP_OK;
+    }
+    if (desktop_cf_is_handle(f)) {
+        CloseClipboard();
+        return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    }
+    HANDLE h = GetClipboardData(f);
+    const uint8_t *src = h != NULL ? (const uint8_t *)GlobalLock(h) : NULL;
+    if (src == NULL) {
+        CloseClipboard();
+        return BLOOD_DESKTOP_ERR_FAILED;
+    }
+    size_t have_len = (size_t)GlobalSize(h);
+    size_t take = (uint64_t)have_len > max_bytes ? (size_t)max_bytes : have_len;
+    uint8_t *copy = (uint8_t *)malloc(take ? take : 1u);
+    if (copy != NULL && take) memcpy(copy, src, take);
+    GlobalUnlock(h);
+    CloseClipboard();
+    if (copy == NULL) return BLOOD_DESKTOP_ERR_FAILED;
+    if (!desktop_slot_store_owned(copy, take, BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES, out_token, out_len))
+        return BLOOD_DESKTOP_ERR_FAILED;
+    *out_flags = BLOOD_DESKTOP_CLIPBOARD_PRESENT | (take < have_len ? BLOOD_DESKTOP_CLIPBOARD_TRUNCATED : 0u);
+    return BLOOD_DESKTOP_OK;
+}
+
+int32_t blood_ui_desktop_clipboard_clear(void) {
+    if (!desktop_cf_open()) return BLOOD_DESKTOP_ERR_FAILED;
+    BOOL ok = EmptyClipboard();
+    CloseClipboard();
+    return ok ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
+}
+
+int32_t blood_ui_desktop_clipboard_sequence(uint64_t *out_seq) {
+    if (out_seq == NULL) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_seq = (uint64_t)GetClipboardSequenceNumber();
+    return BLOOD_DESKTOP_OK;
 }

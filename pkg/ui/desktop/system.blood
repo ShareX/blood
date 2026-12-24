@@ -14,6 +14,9 @@ priv const DESKTOP_ERR_FAILED: i32 = -4i32
 priv const DESKTOP_ERR_NO_APP: i32 = -5i32
 priv const DESKTOP_ERR_NO_BUNDLE: i32 = -6i32
 
+priv const CLIPBOARD_PRESENT: u32 = 1u32
+priv const CLIPBOARD_TRUNCATED: u32 = 2u32
+
 priv const OPEN_FLAG_FILES: u32 = 1u32
 priv const OPEN_FLAG_DIRS: u32 = 2u32
 priv const OPEN_FLAG_MULTI: u32 = 4u32
@@ -89,6 +92,26 @@ pub extern service DesktopSys {
 
     @target(os = "macos", os = "linux", os = "windows")
     fn clipboard_write_png(png: [u8]) -> i32 = "blood_ui_desktop_clipboard_write_png"
+
+    // FORK PATCH: #11
+    @target(os = "macos", os = "linux", os = "windows")
+    fn clipboard_formats(mut out_token: u64, mut out_len: u64) -> i32 =
+        "blood_ui_desktop_clipboard_formats"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn clipboard_read_format(
+        name: [u8],
+        max_bytes: u64,
+        mut out_token: u64,
+        mut out_len: u64,
+        mut out_flags: u32,
+    ) -> i32 = "blood_ui_desktop_clipboard_read_format"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn clipboard_clear() -> i32 = "blood_ui_desktop_clipboard_clear"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn clipboard_sequence(mut out_seq: u64) -> i32 = "blood_ui_desktop_clipboard_sequence"
 }
 
 priv fn status_to_error(code: i32) -> Error {
@@ -371,5 +394,50 @@ pub layer Host.Live: Host needs { DesktopSys } {
         if std.os.target() is .Wasm { fail .Unsupported }
         let rc: i32 = DesktopSys.clipboard_write_png(png)
         if rc != DESKTOP_OK { fail status_to_error(rc) }
+    }
+
+    // FORK PATCH: #11
+    fn clipboard_formats() -> Vec<str> fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let token: u64 = 0u64
+        let n: u64 = 0u64
+        let rc: i32 = DesktopSys.clipboard_formats(mut token, mut n)
+        defer DesktopSys.result_free(token)
+        if rc != DESKTOP_OK { fail status_to_error(rc) }
+        if n == 0u64 { return [] }
+        let raw: Vec<u8> = copy_result_bytes(token, n, MAX_RESULT_BYTES, "clipboard format list")?
+        decode_nul_paths(raw.view_of())?
+    }
+
+    fn clipboard_read_format(name: str, max_bytes: u64) -> Option<ClipboardData> fails { Error } {
+        validate_clipboard_format(name, max_bytes)?
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let token: u64 = 0u64
+        let n: u64 = 0u64
+        let flags: u32 = 0u32
+        let rc: i32 = DesktopSys.clipboard_read_format(name, max_bytes, mut token, mut n, mut flags)
+        defer DesktopSys.result_free(token)
+        if rc != DESKTOP_OK { fail status_to_error(rc) }
+        if (flags & CLIPBOARD_PRESENT) == 0u32 { return .None }
+        let bytes: Vec<u8> = if n == 0u64 {
+            []
+        } else {
+            copy_result_bytes(token, n, max_bytes, "clipboard format")?
+        }
+        .Some(ClipboardData { bytes: move bytes, truncated: (flags & CLIPBOARD_TRUNCATED) != 0u32 })
+    }
+
+    fn clipboard_clear() fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let rc: i32 = DesktopSys.clipboard_clear()
+        if rc != DESKTOP_OK { fail status_to_error(rc) }
+    }
+
+    fn clipboard_sequence() -> u64 fails { Error } {
+        if std.os.target() is .Wasm { fail .Unsupported }
+        let seq: u64 = 0u64
+        let rc: i32 = DesktopSys.clipboard_sequence(mut seq)
+        if rc != DESKTOP_OK { fail status_to_error(rc) }
+        seq
     }
 }

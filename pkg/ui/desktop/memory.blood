@@ -22,6 +22,9 @@ priv struct MemoryDesktopState {
     priv clipboard_png: Option<Vec<u8>>,
     priv clipboard_files_history: Vec<Vec<str>>,
     priv clipboard_png_history: Vec<Vec<u8>>,
+    priv format_names: Vec<str>, // FORK PATCH: #11
+    priv format_data: Vec<Vec<u8>>,
+    priv sequence: u64,
 }
 
 priv fn empty_memory_state() -> MemoryDesktopState {
@@ -42,6 +45,9 @@ priv fn empty_memory_state() -> MemoryDesktopState {
         clipboard_png: .None,
         clipboard_files_history: [],
         clipboard_png_history: [],
+        format_names: [],
+        format_data: [],
+        sequence: 0u64,
     }
 }
 
@@ -79,6 +85,10 @@ pub service MemoryDesktopCtrl {
     fn clipboard_files_history() -> Vec<Vec<str>>
     /// Returns every valid `clipboard_write_png` payload recorded in this scope.
     fn clipboard_png_history() -> Vec<Vec<u8>>
+    // FORK PATCH: #11
+    /// Adds or replaces one named format, as another program copying would, and moves the change
+    /// number. Independent of the file-list and PNG slots above.
+    fn set_clipboard_format(name: str, bytes: Vec<u8>)
     /// Clears all queued replies, errors, clipboard slots, and recorded calls.
     fn reset()
 }
@@ -124,6 +134,21 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
     fn set_next_error(err: Option<Error>) {
         std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
             st.next_error = err.clone()
+        })
+    }
+
+    // FORK PATCH: #11
+    fn set_clipboard_format(name: str, bytes: Vec<u8>) {
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            st.sequence += 1u64
+            for i in 0..st.format_names.len() {
+                if st.format_names[i] == name {
+                    st.format_data[i] = bytes.clone()
+                    return
+                }
+            }
+            st.format_names.push(name.clone())
+            st.format_data.push(bytes.clone())
         })
     }
 
@@ -391,5 +416,73 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
             st.clipboard_png_history.push(move copy)
         })
         if injected is .Some(err) { fail err }
+    }
+
+    // FORK PATCH: #11
+    fn clipboard_formats() -> Vec<str> fails { Error } {
+        let injected: Option<Error> = .None
+        let names: Vec<str> = []
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            if st.next_error is .Some(_) {
+                injected = std.mem.take(mut st.next_error)
+                return
+            }
+            names = st.format_names.clone()
+        })
+        if injected is .Some(err) { fail err }
+        names
+    }
+
+    fn clipboard_read_format(name: str, max_bytes: u64) -> Option<ClipboardData> fails { Error } {
+        validate_clipboard_format(name, max_bytes)?
+        let injected: Option<Error> = .None
+        let found: Option<ClipboardData> = .None
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            if st.next_error is .Some(_) {
+                injected = std.mem.take(mut st.next_error)
+                return
+            }
+            for i in 0..st.format_names.len() {
+                if st.format_names[i] != name { continue }
+                let all: u64 = st.format_data[i].len()
+                let take: u64 = if all > max_bytes { max_bytes } else { all }
+                let bytes: Vec<u8> = Vec.with_capacity_u8(take)
+                bytes.push_bytes(st.format_data[i].view_of()[0u64..take])
+                found = .Some(ClipboardData { bytes: move bytes, truncated: take < all })
+                return
+            }
+        })
+        if injected is .Some(err) { fail err }
+        found
+    }
+
+    fn clipboard_clear() fails { Error } {
+        let injected: Option<Error> = .None
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            if st.next_error is .Some(_) {
+                injected = std.mem.take(mut st.next_error)
+                return
+            }
+            st.format_names = []
+            st.format_data = []
+            st.clipboard_files = []
+            st.clipboard_png = .None
+            st.sequence += 1u64
+        })
+        if injected is .Some(err) { fail err }
+    }
+
+    fn clipboard_sequence() -> u64 fails { Error } {
+        let injected: Option<Error> = .None
+        let seq: u64 = 0u64
+        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
+            if st.next_error is .Some(_) {
+                injected = std.mem.take(mut st.next_error)
+                return
+            }
+            seq = st.sequence
+        })
+        if injected is .Some(err) { fail err }
+        seq
     }
 }

@@ -1,4 +1,5 @@
 /* Cross-platform stub for `pkg/ui_desktop` on Linux and Windows. */
+#define _GNU_SOURCE /* FORK PATCH: #11 */
 #include "desktop_abi.h"
 
 #include <stddef.h>
@@ -11,6 +12,7 @@
 extern int32_t blood_linux_clip_set(const uint8_t *data, uint64_t len, uint32_t is_png) __attribute__((weak));
 extern int32_t blood_linux_clip_get(uint32_t is_png, uint8_t **out, uint64_t *out_len) __attribute__((weak));
 #define CLIP_HOST 1
+#include "linux/clip_formats_linux.h" /* FORK PATCH: #11 */
 #endif
 
 /* One result at a time per thread: system.blood copies it and frees it before the next call. */
@@ -165,4 +167,73 @@ int32_t blood_ui_desktop_clipboard_read_png(uint64_t *out_token, uint64_t *out_l
 
 int32_t blood_ui_desktop_clipboard_write_png(const uint8_t *png, uint64_t png_len) {
     return clip_write(png, png_len, 1);
+}
+
+/* FORK PATCH: #11: every clipboard format, clear and change number. */
+static void clip_result_keep(uint8_t *data, uint64_t len, uint64_t *out_token, uint64_t *out_len) {
+    clip_result_drop();
+    clip_result = data;
+    clip_result_len = len;
+    *out_token = ++clip_result_token;
+    *out_len = len;
+}
+
+int32_t blood_ui_desktop_clipboard_formats(uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    stub_clear_out(out_token, out_len);
+#ifdef CLIP_HOST
+    uint8_t *data = NULL;
+    uint64_t len = 0;
+    int32_t status = cf_formats(&data, &len);
+    if (status == BLOOD_DESKTOP_OK && data != NULL) clip_result_keep(data, len, out_token, out_len);
+    return status;
+#else
+    (void)clip_result_keep;
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+#endif
+}
+
+int32_t blood_ui_desktop_clipboard_read_format(
+    const uint8_t *name, uint64_t name_len, uint64_t max_bytes,
+    uint64_t *out_token, uint64_t *out_len, uint32_t *out_flags
+) {
+    if (name == NULL || name_len == 0 || name_len >= BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES || out_token == NULL
+        || out_len == NULL || out_flags == NULL || out_token == out_len
+        || max_bytes > BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES || memchr(name, 0, (size_t)name_len) != NULL)
+        return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    stub_clear_out(out_token, out_len);
+    *out_flags = 0;
+#ifdef CLIP_HOST
+    char mime[BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES];
+    memcpy(mime, name, (size_t)name_len);
+    mime[name_len] = '\0';
+    uint8_t *data = NULL;
+    uint64_t len = 0;
+    bool present = false, cut = false;
+    int32_t status = cf_read(mime, (size_t)max_bytes, &data, &len, &present, &cut);
+    if (status != BLOOD_DESKTOP_OK) return status;
+    *out_flags = (present ? BLOOD_DESKTOP_CLIPBOARD_PRESENT : 0u) | (cut ? BLOOD_DESKTOP_CLIPBOARD_TRUNCATED : 0u);
+    if (data != NULL) clip_result_keep(data, len, out_token, out_len);
+    return status;
+#else
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+#endif
+}
+
+int32_t blood_ui_desktop_clipboard_clear(void) {
+#ifdef CLIP_HOST
+    return cf_clear();
+#else
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+#endif
+}
+
+int32_t blood_ui_desktop_clipboard_sequence(uint64_t *out_seq) {
+    if (out_seq == NULL) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_seq = 0;
+#ifdef CLIP_HOST
+    return cf_sequence(out_seq);
+#else
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+#endif
 }

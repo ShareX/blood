@@ -204,6 +204,30 @@ int32_t blood_ui_desktop_clipboard_write_png(
     const uint8_t *png, uint64_t png_len
 );
 
+/* FORK PATCH: #11: every clipboard format. Names are the platform's own: MIME types or X11 target
+ * names on Linux, "CF_*" or registered format names on Windows, type identifiers on macOS. On Linux
+ * these four calls need no window. */
+#define BLOOD_DESKTOP_MAX_CLIPBOARD_FORMAT_BYTES 67108864u
+#define BLOOD_DESKTOP_MAX_FORMAT_NAME_BYTES 512u
+#define BLOOD_DESKTOP_CLIPBOARD_PRESENT 1u
+#define BLOOD_DESKTOP_CLIPBOARD_TRUNCATED 2u
+
+/* NUL-separated format names (at most 256), held until `blood_ui_desktop_result_free`; token and
+ * length 0 when the clipboard is empty. */
+int32_t blood_ui_desktop_clipboard_formats(uint64_t *out_token, uint64_t *out_len);
+
+/* Up to `max_bytes` of one format. `*out_flags` says whether it was there and whether it was cut. */
+int32_t blood_ui_desktop_clipboard_read_format(
+    const uint8_t *name, uint64_t name_len, uint64_t max_bytes,
+    uint64_t *out_token, uint64_t *out_len, uint32_t *out_flags
+);
+
+/* Empties the system clipboard. */
+int32_t blood_ui_desktop_clipboard_clear(void);
+
+/* A number that changes when the clipboard does. */
+int32_t blood_ui_desktop_clipboard_sequence(uint64_t *out_seq);
+
 #ifdef __cplusplus
 }
 #endif
