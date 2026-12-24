@@ -21,6 +21,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 6 | `pkg/ui/win/shell_win.c` | The display calls of patch 4 returned nothing on Windows. | ShareX Blood monitor-test | `f05b630b`, `3cbc2cc1` | Not reported |
 | 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `e624c9ad`, `3cbc2cc1` | Not reported |
 | 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `947cf136`, `3cbc2cc1` | Not reported |
+| 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `45f4f537` | Not reported |
 
 ## Details
 
@@ -70,6 +71,10 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 
    Test for 6 to 8: `Windows shell lists displays, targets fullscreen, ...` in `pkg/ui/win_shell_tests.blood`,
    which reads the source. They were run by hand on one Windows machine on 2026-12-24, on the v0.0.19 base.
+
+9. Wheel and pan ask the handlers under the pointer from the inside out; the view scrolls only when all pass. A
+   blocking layer still stops the search. Test: `Wheel Pass on a row reaches the enclosing on_input before the
+   scroll view` in `pkg/ui/input_handler_tests.blood`.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
