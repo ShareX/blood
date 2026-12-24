@@ -216,6 +216,30 @@ test "every C file in pkg/ui/linux compiles under clang-23 -std=c23 -Wall -Wextr
     }
 }
 
+test "the Linux file and PNG clipboard encodes URI lists, keeps local files, offers the GNOME format, caps sizes and needs a window" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cflags = match pkg_flags("--cflags")? { .Some(value) => value, .None => return }
+        let libs = match pkg_flags("--libs")? { .Some(value) => value, .None => return }
+        let td = std.r#test.TempDir.with_prefix("ui_linux_clip")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin: str = td.join("clip.bin")?
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror", "-DUI_LINUX_HAS_WGPU=0", "-ffunction-sections", "-Wl,--gc-sections"]
+        for f in cflags { argv.push(f.clone()) }
+        for file in ["clip_test", "wgpu", "text", "a11y", "protocols"] { argv.push("pkg/ui/linux/${file}_linux.c") }
+        argv.push("pkg/ui/desktop/desktop_stub.c")
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-pthread", "-o", bin.clone()] { argv.push(a.clone()) }
+        let built = run(argv)?
+        assert built.stderr == ""
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run([bin])?
+        assert ran.stderr == ""
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+        assert ran.stdout.contains("clip ok")
+    }
+}
+
 test "a Linux shell built without wgpu reports how to rebuild before trying a display" {
     if std.os.target_os() != 0u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {

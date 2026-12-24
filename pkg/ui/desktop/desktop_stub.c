@@ -2,6 +2,59 @@
 #include "desktop_abi.h"
 
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* FORK PATCH: #5: on Linux the clipboard belongs to the window host in `ui`. The references are
+ * weak, so a program without `ui` still links and gets BLOOD_DESKTOP_ERR_UNSUPPORTED. */
+#if defined(__linux__) && !defined(__ANDROID__)
+extern int32_t blood_linux_clip_set(const uint8_t *data, uint64_t len, uint32_t is_png) __attribute__((weak));
+extern int32_t blood_linux_clip_get(uint32_t is_png, uint8_t **out, uint64_t *out_len) __attribute__((weak));
+#define CLIP_HOST 1
+#endif
+
+/* One result at a time per thread: system.blood copies it and frees it before the next call. */
+static _Thread_local uint8_t *clip_result;
+static _Thread_local uint64_t clip_result_len;
+static _Thread_local uint64_t clip_result_token;
+
+static void clip_result_drop(void) {
+    free(clip_result);
+    clip_result = NULL;
+    clip_result_len = 0;
+}
+
+static int32_t clip_read(uint32_t is_png, uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    *out_token = 0;
+    *out_len = 0;
+#ifdef CLIP_HOST
+    if (blood_linux_clip_get != NULL) {
+        uint8_t *data = NULL;
+        uint64_t len = 0;
+        int32_t status = blood_linux_clip_get(is_png, &data, &len);
+        if (status != BLOOD_DESKTOP_OK || data == NULL) return status;
+        clip_result_drop();
+        clip_result = data;
+        clip_result_len = len;
+        *out_token = ++clip_result_token;
+        *out_len = len;
+        return BLOOD_DESKTOP_OK;
+    }
+#endif
+    (void)is_png;
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+}
+
+static int32_t clip_write(const uint8_t *data, uint64_t len, uint32_t is_png) {
+#ifdef CLIP_HOST
+    if (blood_linux_clip_set != NULL) return blood_linux_clip_set(data, len, is_png);
+#endif
+    (void)data;
+    (void)len;
+    (void)is_png;
+    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+}
 
 static void stub_clear_out(uint64_t *out_token, uint64_t *out_len) {
     if (out_token != NULL) *out_token = 0;
@@ -45,14 +98,14 @@ int32_t blood_ui_desktop_save_file(
 }
 
 uint64_t blood_ui_desktop_result_copy(uint64_t token, uint8_t *out, uint64_t out_cap) {
-    (void)token;
-    (void)out;
-    (void)out_cap;
-    return 0;
+    if (token == 0 || token != clip_result_token || clip_result == NULL || out == NULL || out_cap < clip_result_len)
+        return 0;
+    memcpy(out, clip_result, (size_t)clip_result_len);
+    return clip_result_len;
 }
 
 void blood_ui_desktop_result_free(uint64_t token) {
-    (void)token;
+    if (token != 0 && token == clip_result_token) clip_result_drop();
 }
 
 int32_t blood_ui_desktop_set_dock_badge(uint32_t has_label, const uint8_t *label, uint64_t label_len) {
@@ -99,23 +152,17 @@ int32_t blood_ui_desktop_poll_notification_click(uint64_t *out_token, uint64_t *
 }
 
 int32_t blood_ui_desktop_clipboard_read_files(uint64_t *out_token, uint64_t *out_len) {
-    stub_clear_out(out_token, out_len);
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    return clip_read(0, out_token, out_len);
 }
 
 int32_t blood_ui_desktop_clipboard_write_files(const uint8_t *paths_nul, uint64_t paths_nul_len) {
-    (void)paths_nul;
-    (void)paths_nul_len;
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    return clip_write(paths_nul, paths_nul_len, 0);
 }
 
 int32_t blood_ui_desktop_clipboard_read_png(uint64_t *out_token, uint64_t *out_len) {
-    stub_clear_out(out_token, out_len);
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    return clip_read(1, out_token, out_len);
 }
 
 int32_t blood_ui_desktop_clipboard_write_png(const uint8_t *png, uint64_t png_len) {
-    (void)png;
-    (void)png_len;
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    return clip_write(png, png_len, 1);
 }

@@ -694,7 +694,8 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
         assert (try ui.desktop.dismiss_notification("")) is .Err(.InvalidInput { .. })
         assert (try ui.desktop.dismiss_notification(with_byte("x", 0u8, "y"))) is .Err(.InvalidInput { .. })
 
-        // Ops that remain stubbed on both Linux and Windows return Unsupported without side effects.
+        // Unsupported without side effects: these have no window host here (no `ui` dependency), so
+        // the clipboard calls too.
         assert (try ui.desktop.set_dock_badge(.Some("1"))) is .Err(.Unsupported)
         assert (try ui.desktop.set_dock_badge(.None)) is .Err(.Unsupported)
         assert (try ui.desktop.notify(ui.desktop.Notification { title: "Hi", body: "There", subtitle: .Some("Sub"), identifier: .Some("tag-1") })) is .Err(.Unsupported)
