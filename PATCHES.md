@@ -1,7 +1,8 @@
 # Our patches on Blood
 
-Base: upstream `dev` at `4626a56252279d192a4b4bc3764486b3f5e01597` (after release `v0.0.19`, `2d107f13`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.19+sharex.<N>` until the next upstream release.
-Check this list against the branch: `git log --no-merges 4626a56252279d192a4b4bc3764486b3f5e01597..sharex`.
+Base: upstream release `v0.0.21` (`37743b769c9addf5c6ed0357caede6d6e8979992`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.21+sharex.<N>` until the next upstream release.
+Check this list against the branch: `git log --first-parent --no-merges 37743b769c9addf5c6ed0357caede6d6e8979992..sharex`.
+Each replay starts from the release tag. A merge that takes nothing (`-s ours`) then joins the old branch, so commits pinned earlier stay reachable and `sharex` is never force-pushed.
 
 This fork follows the grow-together skill in
 [skills/grow-together/SKILL.md](skills/grow-together/SKILL.md): smallest patched
@@ -12,10 +13,14 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-| 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `3f8d4c91` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
-| 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `0329d3f8` | Not reported |
-| 3 | `pkg/ui` (`Style`, surface encoder) | The keyboard focus ring was always the theme text colour at 80%, so an app could not use its accent. | ShareX Blood shared theme | `3ed402aa` | Not reported |
-| 4 | `pkg/ui` (display ABI, Linux Wayland/X11, stubs) | Windows could only inspect one display, lost fractional Wayland scale and connector names, and could not fullscreen onto a chosen display. | ShareX Blood monitor-test | `bf4106c2` | Not reported |
+| 1 | `pkg/ui/linux/ui_linux.h` | No project outside the Blood repository could build a Linux window: fetched packages compile with `-fno-gnu-inline-asm`, which refused `UI_LINUX_DEP_LIB`. | ShareX Blood Indexer | `fdcff317` | Open: [anomalyco/blood#229](https://github.com/anomalyco/blood/issues/229). The patch is binoverfl0w's, posted there. |
+| 2 | `pkg/ui` (Linux shell, event routing) | Files dragged onto a window were never delivered: Wayland refused the offer and X11 had no XDND. | ShareX Blood hash-checker | `873b153e` | Commented: [anomalyco/blood#166](https://github.com/anomalyco/blood/issues/166#issuecomment-8013238952) |
+| 3 | `pkg/ui` (`Style`, surface encoder) | The keyboard focus ring was always the theme text colour at 80%, so an app could not use its accent. | ShareX Blood shared theme | `9b7b0611` | Open: [anomalyco/blood#3155](https://github.com/anomalyco/blood/issues/3155) |
+| 4 | `pkg/ui` (display ABI, Linux Wayland/X11, stubs) | Windows could only inspect one display, lost fractional Wayland scale and connector names, and could not fullscreen onto a chosen display. | ShareX Blood monitor-test | `8af48520` | Commented: [anomalyco/blood#164](https://github.com/anomalyco/blood/issues/164#issuecomment-8013246025) |
+| 5 | `pkg/ui/desktop`, `pkg/ui/linux` | `ui.desktop` refused files and PNG images on the Linux clipboard. | ShareX Blood history | `68fdd21e` | Not reported |
+| 6 | `pkg/ui/win/shell_win.c` | The display calls of patch 4 returned nothing on Windows. | ShareX Blood monitor-test | `f05b630b`, `3cbc2cc1` | Not reported |
+| 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `e624c9ad`, `3cbc2cc1` | Not reported |
+| 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `947cf136`, `3cbc2cc1` | Not reported |
 
 ## Details
 
@@ -42,10 +47,29 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
    fractional scales (handling 90/270-degree transforms); it leaves `HAS_PRIMARY` and `HAS_WORK_AREA` unset.
    X11 enumerates RandR CRTCs and output names, sets `HAS_PRIMARY` only when `get_output_primary` returns an
    output, and sets `HAS_WORK_AREA` only when `_NET_WORKAREA` is present. Active display indexing compacts out
-   unplugged Wayland slots so removed indices return `0` cleanly instead of crashing. macOS, Windows, Android,
-   iOS, and headless Linux return `0` (with `ENOSYS` on headless Linux). Tests: `multi-display Wayland helpers
+   unplugged Wayland slots so removed indices return `0` cleanly instead of crashing. macOS, Android,
+   iOS, and headless Linux return `0`, with `ENOSYS` on headless Linux (Windows: patch 6). Tests: `multi-display Wayland helpers
    ...` in `pkg/ui/linux_shell_tests.blood` and the ABI/stub checks in `pkg/ui/window_host_tests.blood`.
    Checked by hand on Wayland (Sway, two outputs, one at 150%). X11 with two monitors is not tested.
+
+5. The four clipboard calls of `ui.desktop` go through the open `ui` window, by weak references, so a program
+   without `ui` still links and gets `Unsupported`. Wayland data source and X11 selections with INCR in both
+   directions. File lists are offered as `text/uri-list`, `x-special/gnome-copied-files` and plain text; reads
+   keep local `file:` entries only. Limits: 16 MiB of paths, 64 MiB of PNG; a read gives up after 500 ms of
+   silence or 3 s in all. The calls work only on the thread that opened the window. Test: `the Linux file and
+   PNG clipboard encodes URI lists ...` in `pkg/ui/linux_shell_tests.blood`. Copy and paste with other programs
+   was checked by hand on nested Wayland and on X11 (Xvfb); a real desktop session is not tested.
+
+6. `EnumDisplayMonitors` for the list, `DISPLAY1` style names, and a second `SetWindowPos` because moving to a
+   display with another scale resizes the window once. `HAS_PRIMARY` and `HAS_WORK_AREA` are always set.
+
+7. Icon resource 1 of the program, large and small. A program without one keeps the Windows default.
+
+8. The console is released only when no other process shares it, so output in a terminal still works. Windows 11
+   24H2 opens none when the manifest says `consoleAllocationPolicy` is `detached`.
+
+   Test for 6 to 8: `Windows shell lists displays, targets fullscreen, ...` in `pkg/ui/win_shell_tests.blood`,
+   which reads the source. They were run by hand on one Windows machine on 2026-12-24, on the v0.0.19 base.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
