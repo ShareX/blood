@@ -22,6 +22,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `e624c9ad`, `3cbc2cc1` | Not reported |
 | 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `947cf136`, `3cbc2cc1` | Not reported |
 | 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `45f4f537` | Not reported |
+| 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `b337823f` | Not reported |
 
 ## Details
 
@@ -75,6 +76,22 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 9. Wheel and pan ask the handlers under the pointer from the inside out; the view scrolls only when all pass. A
    blocking layer still stops the search. Test: `Wheel Pass on a row reaches the enclosing on_input before the
    scroll view` in `pkg/ui/input_handler_tests.blood`.
+
+10. `ui.read_screen()` (`pkg/ui/window/screen.blood`, `pkg/ui/linux/screen_linux.c`) returns one RGBA picture per
+    display with its position, scale, pixel size and connector name, or `Cancelled`, `Denied`, `Unsupported` or
+    `Unavailable`. Wayland uses `wlr-screencopy` (generated into
+    `pkg/ui/linux/third_party/wlr-screencopy-unstable-v1-{client-protocol.h,protocol.c}`) where the compositor
+    offers it, and otherwise the desktop portal's `Screenshot` (needs libdbus and libpng headers at build time;
+    without them it is `Unsupported`). The portal gives one picture of the whole desktop, so displays with a
+    lower scale than the highest one are resampled and not exact. The portal's file is deleted only when it is a
+    new, ordinary file of this user made for this request. X11 reads the root window per RandR CRTC. Pictures
+    are kept in memory only; the host copy is zeroed and freed before `read_screen` returns.
+    `WindowSpec.cover` and `Window.open_cover` open a picking surface on one display (layer-shell overlay, or a
+    fullscreen window without it; X11 override-redirect with a keyboard grab). Escape on it arrives as the
+    window's close. Windows and macOS return `Unsupported`. Demo: `pkg/ui/examples/screen_pick.blood`. Tests:
+    `DisplayShot maps ...` and the opt-in `read_screen returns ...` in `pkg/ui/window/wayland_tests.blood`.
+    Run on nested Sway (scales 1 and 1.5, a negative position, rotations), Xvfb (one monitor) and a real
+    Hyprland session (one 4K monitor at scale 1.25). GNOME and KDE are not tested.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
