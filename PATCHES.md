@@ -23,6 +23,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `6e1043cd`, `bb857ac1` | Not reported |
 | 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Not reported |
 | 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361`, `368a6e33` | Not reported |
+| 11 | `pkg/ui/desktop`, `pkg/ui/linux/clip_host_linux.h` | A program could read only text, files and PNG from the clipboard, not see or read its other formats. | ShareX Blood clipboard-viewer | `7ee678db` | Not reported |
 
 ## Details
 
@@ -92,6 +93,17 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     `DisplayShot maps ...` and the opt-in `read_screen returns ...` in `pkg/ui/window/wayland_tests.blood`.
     Run on nested Sway (scales 1 and 1.5, a negative position, rotations), Xvfb (one monitor) and a real
     Hyprland session (one 4K monitor at scale 1.25). GNOME and KDE are not tested.
+
+11. Four `ui.desktop` calls: `clipboard_formats`, `clipboard_read_format` (at most 64 MiB), `clipboard_clear` and
+    `clipboard_sequence`, with the platform's own format names. On Linux they need no window
+    (`pkg/ui/desktop/linux/clip_formats_linux.h`): Wayland data-control (ext, else wlr) over its own socket; X11
+    through libxcb loaded at run time, used in a Wayland session only when the server is XWayland; otherwise
+    `wl-paste` and `wl-copy` from wl-clipboard, where there is no change number (`Unsupported`) and each call takes
+    the keyboard focus for a moment. A clipboard that cannot be read is an error, never an empty list. An INCR
+    transfer past the limit is drained to its end, and each transfer uses another property. Tests:
+    `pkg/ui/desktop/desktop_tests.blood`; the X11 one builds `linux/clip_formats_test_linux.c` against a private
+    Xvfb, must be run from the repository root, and passes without checking when `xvfb-run` or the xcb headers are
+    missing. Run by hand on Hyprland. The Windows and macOS code is not compiled or run yet.
 
 Next candidates, from the ShareX Blood plan: secondary
 (right) click delivery in `pkg/ui`, and a Windows arm64 target.
