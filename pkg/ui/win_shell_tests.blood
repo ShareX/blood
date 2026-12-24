@@ -523,6 +523,20 @@ test "Windows render helpers match FACE_ID_CAP, chunk >128 script runs, reverse-
     }
 }
 
+test "Windows shell lists displays, targets fullscreen, shows the program icon and releases its own console" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        assert sh.contains("EnumDisplayMonitors(NULL, NULL, win_collect_display")
+        assert sh.contains("UI_DISPLAY_TOP_LEFT_ORIGIN | UI_DISPLAY_HAS_PRIMARY | UI_DISPLAY_HAS_WORK_AREA")
+        // A failed move to the chosen display goes back to the window it came from.
+        assert sh.contains("if (entered && s->fullscreen) (void)toggle_fullscreen_shell(s);")
+        assert sh.contains("wc.hIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1)")
+        assert sh.contains("wc.hIconSm = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1)")
+        // Only a console nobody else shares is let go.
+        assert sh.contains("if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();")
+    }
+}
+
 test "Windows shell routes only WM_LBUTTON* to EV_DOWN/EV_UP so secondary clicks do not activate buttons" {
     provide { std.sys.FsSys, std.sys.SystemFs } {
         let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
