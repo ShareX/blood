@@ -1,0 +1,208 @@
+/// FORK PATCH: #10: the smallest screen color picker on `ui.read_screen` and `cover` windows.
+/// Click a pixel and a small window shows its `#RRGGBB`; Escape or closing gives the screen back.
+namespace ui.screen_pick
+
+@derive(Copy, Eq) priv enum Win { Result, Cover { index: u32 } }
+
+@derive(Copy) priv enum Msg {
+    Hover { index: u32, px: u32, py: u32, x: f32, y: f32 }
+    Pick { index: u32, px: u32, py: u32 }
+    Cancel
+}
+
+priv const CELLS: u32 = 9
+priv const CELL_PT: f32 = 12.0
+
+priv fn hex_byte(v: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    "${digits[(v / 16).to_u64()..(v / 16).to_u64() + 1]}${digits[(v % 16).to_u64()..(v % 16).to_u64() + 1]}"
+}
+
+priv fn hex(rgb: (u8, u8, u8)) -> str { "#${hex_byte(rgb.0)}${hex_byte(rgb.1)}${hex_byte(rgb.2)}" }
+
+/// The pixels around the pointer, one square each, with the middle one's value under them.
+priv fn magnifier(shot: ui.DisplayShot, px: u32, py: u32, mut v: ui.View<Msg>) {
+    let half = CELLS / 2
+    let row: u32 = 0
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(20, 20, 20, 1.0)), pad: ui.Insets.all(4.0) })
+    let label = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 255, 255, 1.0)) })
+    v.col("zoom", ui.Box { w: .Hug, style: panel }) { mut v =>
+        while row < CELLS {
+            v.row("r${row}", ui.Box { w: .Hug }) { mut v =>
+                let col: u32 = 0
+                while col < CELLS {
+                    let rgb: (u8, u8, u8) = if px + col >= half && py + row >= half {
+                        shot.pixel(px + col - half, py + row - half) ?? (0, 0, 0)
+                    } else {
+                        (0, 0, 0)
+                    }
+                    let fill = v.style(ui.Style { bg: .Some(ui.Color.srgb(rgb.0, rgb.1, rgb.2, 1.0)) })
+                    v.rect("c${col}", ui.Box {
+                        w: .Fixed(CELL_PT), h: .Fixed(CELL_PT), style: fill
+                    })
+                    col += 1
+                }
+            }
+            row += 1
+        }
+        v.text("hex", hex(shot.pixel(px, py) ?? (0, 0, 0)), label)
+    }
+}
+
+priv fn draw(shot: ui.DisplayShot, index: u32, image: ui.ImageId, hover: Option<Msg>, mut v: ui.View<Msg>) {
+    let w = shot.width_pt.to_f32()
+    let h = shot.height_pt.to_f32()
+    v.stack("screen", ui.Box { h: .Fill }) { mut v =>
+        v.image("picture", ui.Size { w, h }, image)
+        if hover is .Some(.Hover { index: on, px, py, x, y }) && on == index {
+            let side = CELLS.to_f32() * CELL_PT + 44.0
+            let left = if x + 20.0 + side > w { x - 20.0 - side } else { x + 20.0 }
+            let top = if y + 20.0 + side > h { y - 20.0 - side } else { y + 20.0 }
+            v.col("at", ui.Box { h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+                magnifier(shot, px, py, mut v)
+            }
+        }
+    }
+    v.on_input() { move e =>
+        let (px, py) = shot.pixel_at(e.x - e.rect.x, e.y - e.rect.y, e.rect.w, e.rect.h)
+        match e.kind {
+            .Move => .Send(.Hover { index, px, py, x: e.x - e.rect.x, y: e.y - e.rect.y })
+            .Down { .. } => .Send(.Pick { index, px, py })
+            _ => .Pass
+        }
+    }
+}
+
+/// What the result window says when the screen could not be read.
+priv fn refusal(read: ui.ScreenRead) -> str {
+    match read {
+        .Cancelled => "Cancelled."
+        .Denied => "The system refused to share the screen."
+        .Unsupported => "Screen picking is not supported here."
+        .Unavailable { reason } => reason.clone()
+        .Ok { .. } => ""
+    }
+}
+
+priv fn result(text: str, color: (u8, u8, u8), mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(16.0) })
+    let swatch = v.style(ui.Style { bg: .Some(ui.Color.srgb(color.0, color.1, color.2, 1.0)) })
+    v.col("result", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        v.rect("swatch", ui.Box { h: .Fixed(96.0), style: swatch })
+        v.text("value", text, ui.StyleId.none())
+    }
+}
+
+pub fn main() -> u8 needs { ui.WindowHost, ui.ScreenHost } {
+    let shots: Vec<ui.DisplayShot> = []
+    let text = ""
+    match ui.read_screen() {
+        .Ok { displays } => shots = displays
+        other => text = refusal(other)
+    }
+    let color: (u8, u8, u8) = (0, 0, 0)
+    let images: Vec<ui.ImageId> = []
+    for _ in 0..shots.len() { images.push(ui.ImageId.none()) }
+    let hover: Option<Msg> = .None
+
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        let picking = shots.len() > 0
+        if picking {
+            let i: u32 = 0
+            while i.to_u64() < shots.len() {
+                r.sh.window_with(.Cover { index: i }, "Pick a color", ui.app.WindowSpec {
+                    kind: .Standard { initial_size: ui.app.Size { w: 640.0, h: 480.0 } }
+                    cover: .Some(i)
+                })
+                r.sh.on_close(.Cancel)
+                i += 1
+            }
+        } else {
+            r.sh.window(.Result, "Picked color", 320.0, 180.0)
+        }
+        r.reconcile_windows()
+        // A cover that did not open must not leave the others up: give up and say so.
+        if picking {
+            let i: u32 = 0
+            while i.to_u64() < shots.len() {
+                if !r.is_open(.Cover { index: i }) { return 4 }
+                i += 1
+            }
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) { pump = move qp; continue }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        match lw.id {
+                            .Result => result(text, color, mut lw.session.scene.draft)
+                            .Cover { index } => {
+                                let at = index.to_u64()
+                                if at < shots.len() {
+                                    if images[at].is_none() {
+                                        let raw = ui.WindowHost.image(
+                                            lw.sh.host_handle(), 0, shots[at].rgba.view_of(),
+                                            shots[at].pixel_w.to_u64(), shots[at].pixel_h.to_u64()
+                                        )
+                                        images[at] = ui.ImageId { raw: raw.to_u32() }
+                                    }
+                                    draw(shots[at], index, images[at], hover, mut lw.session.scene.draft)
+                                }
+                            }
+                        }
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    match msg {
+                        .Hover { .. } => hover = .Some(msg)
+                        .Pick { index, px, py } => {
+                            let at = index.to_u64()
+                            if at < shots.len() {
+                                color = shots[at].pixel(px, py) ?? (0, 0, 0)
+                                text = "${hex(color)} at $px, $py on ${shots[at].name}"
+                                shots = [] // frees the pictures and takes the covers down
+                                hover = .None
+                                r.wake_now()
+                            }
+                        }
+                        .Cancel => {
+                            if shots.len() > 0 {
+                                text = "Cancelled."
+                                shots = []
+                                hover = .None
+                                r.wake_now()
+                            }
+                        }
+                    }
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0
+}

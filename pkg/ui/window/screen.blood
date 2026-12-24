@@ -1,0 +1,139 @@
+/// FORK PATCH: #10: read every display into memory, for color picking and capture.
+namespace ui
+
+/// One display, frozen at the moment `read_screen` ran.
+pub struct DisplayShot {
+    /// Connector name such as `DP-1`.
+    pub name: str
+    /// Logical desktop position of the top-left corner; may be negative.
+    pub origin_x: i32
+    pub origin_y: i32
+    /// Logical size.
+    pub width_pt: f64
+    pub height_pt: f64
+    /// Picture pixels per logical point.
+    pub scale: f64
+    pub pixel_w: u32
+    pub pixel_h: u32
+    /// `pixel_w * pixel_h * 4` bytes, `R, G, B, A = 255`, row-major from the top left.
+    pub rgba: Vec<u8>
+}
+
+/// Outcome of `read_screen`.
+pub enum ScreenRead {
+    /// Never empty. A display's index here is its `cover` index (`Window.open_cover`).
+    Ok { displays: Vec<ui.DisplayShot> }
+    /// The user cancelled the system's dialog.
+    Cancelled
+    /// The system refused.
+    Denied
+    /// There is no way to read the screen here.
+    Unsupported
+    /// It should work but failed; `reason` is plain text.
+    Unavailable { reason: str }
+}
+
+@repr(C, nopad) @derive(Copy)
+priv struct ScreenInfo {
+    origin_x: i32
+    origin_y: i32
+    width_pt: f64
+    height_pt: f64
+    scale: f64
+    pixel_w: u32
+    pixel_h: u32
+}
+
+/// Native extension for `read_screen`.
+pub extern service ScreenHost {
+    priv fn read() -> u64 = "blood_ui_screen_read"
+    priv fn count() -> u64 = "blood_ui_screen_count"
+    priv fn info(index: u64, mut out: [ScreenInfo]) -> u64 = "blood_ui_screen_info"
+    priv fn name(index: u64, mut out: [u8]) -> u64 = "blood_ui_screen_name"
+    priv fn reason(mut out: [u8]) -> u64 = "blood_ui_screen_reason"
+    priv fn pixels(index: u64, mut out: [u8]) -> u64 = "blood_ui_screen_pixels"
+    priv fn free() = "blood_ui_screen_free"
+}
+
+priv fn screen_text(bytes: [u8], n: u64) -> str {
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n && i < bytes.len {
+        out.push(bytes[i])
+        i += 1
+    }
+    try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => "unreadable text" }
+}
+
+/// Reads every display now. The pictures live only in the returned value and in host memory that is
+/// zeroed and freed before this returns; drop the value to free the rest. Nothing is read at any
+/// other time. On a GNOME or KDE desktop this may show a permission dialog and wait for it (60 s).
+/// Call it from one thread at a time.
+pub fn read_screen() -> ui.ScreenRead needs { ui.ScreenHost } {
+    let status = ui.ScreenHost.read()
+    defer ui.ScreenHost.free()
+    if status == 1 { return .Cancelled }
+    if status == 2 { return .Denied }
+    if status == 3 { return .Unsupported }
+    if status != 0 {
+        let text: [u8; 200] = [0; 200]
+        let n = ui.ScreenHost.reason(mut text)
+        return .Unavailable { reason: screen_text(text, n) }
+    }
+    let displays: Vec<ui.DisplayShot> = []
+    let count = ui.ScreenHost.count()
+    let i: u64 = 0
+    while i < count {
+        let info: [ScreenInfo; 1] = [ScreenInfo {
+            origin_x: 0, origin_y: 0, width_pt: 0.0, height_pt: 0.0, scale: 0.0, pixel_w: 0, pixel_h: 0
+        }]
+        if ui.ScreenHost.info(i, mut info) != 1 { return .Unavailable { reason: "a screen picture went missing" } }
+        let shape = info[0]
+        let len = shape.pixel_w.to_u64() * shape.pixel_h.to_u64() * 4
+        let rgba = Vec.with_capacity<u8>(len)
+        let k: u64 = 0
+        while k < len {
+            rgba.push(0)
+            k += 1
+        }
+        if ui.ScreenHost.pixels(i, mut rgba) != len {
+            return .Unavailable { reason: "a screen picture could not be copied" }
+        }
+        let label: [u8; 64] = [0; 64]
+        let label_n = ui.ScreenHost.name(i, mut label)
+        displays.push(ui.DisplayShot {
+            name: screen_text(label, label_n)
+            origin_x: shape.origin_x
+            origin_y: shape.origin_y
+            width_pt: shape.width_pt
+            height_pt: shape.height_pt
+            scale: shape.scale
+            pixel_w: shape.pixel_w
+            pixel_h: shape.pixel_h
+            rgba
+        })
+        i += 1
+    }
+    if displays.len() == 0 { return .Unavailable { reason: "no display is connected" } }
+    .Ok { displays }
+}
+
+/// The picture pixel under point `(x, y)` of a view `view_w` by `view_h` that covers this display.
+/// Points outside are clamped to the edge.
+pub fn DisplayShot.pixel_at(shot: ui.DisplayShot, x: f32, y: f32, view_w: f32, view_h: f32) -> (u32, u32) {
+    (screen_axis(x, view_w, shot.pixel_w), screen_axis(y, view_h, shot.pixel_h))
+}
+
+priv fn screen_axis(at: f32, extent: f32, pixels: u32) -> u32 {
+    if !(extent > 0.0) || !(at > 0.0) || pixels == 0 { return 0 }
+    let p = (at.to_f64() * pixels.to_f64() / extent.to_f64()).to_u32()
+    if p >= pixels { pixels - 1 } else { p }
+}
+
+/// The color of picture pixel `(x, y)`, or `None` outside the picture.
+pub fn DisplayShot.pixel(shot: ui.DisplayShot, x: u32, y: u32) -> Option<(u8, u8, u8)> {
+    if x >= shot.pixel_w || y >= shot.pixel_h { return .None }
+    let at = (y.to_u64() * shot.pixel_w.to_u64() + x.to_u64()) * 4
+    if at + 2 >= shot.rgba.len() { return .None }
+    .Some((shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]))
+}

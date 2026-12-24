@@ -55,3 +55,44 @@ test "Wayland uses the advertised role for panels and HUDs and keeps standard wi
         normal.close()
     }
 }
+
+// FORK PATCH: #10
+test "DisplayShot maps a view point to its picture pixel and reads the color there" {
+    let shot = DisplayShot {
+        name: "DP-1", origin_x: -2, origin_y: 0, width_pt: 2.0, height_pt: 1.0, scale: 1.5
+        pixel_w: 3, pixel_h: 2
+        rgba: [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18, 255]
+    }
+    assert shot.pixel_at(0.0, 0.0, 2.0, 1.0) == (0, 0)
+    assert shot.pixel_at(1.0, 0.5, 2.0, 1.0) == (1, 1)
+    assert shot.pixel_at(2.0, 1.0, 2.0, 1.0) == (2, 1)
+    assert shot.pixel_at(-4.0, 9.0, 2.0, 1.0) == (0, 1)
+    assert shot.pixel_at(1.0, 0.5, 0.0, 0.0) == (0, 0)
+    assert shot.pixel(2, 1) == .Some((16, 17, 18))
+    assert shot.pixel(3, 0) == .None
+    assert shot.pixel(0, 2) == .None
+}
+
+// FORK PATCH: #10: reads the screen, so it runs only when asked, on a compositor or Xvfb of your
+// own with a known color in the middle of each display: BLOOD_UI_TEST_SCREEN=1 and, per display,
+// BLOOD_UI_TEST_SCREEN_<name>=<r>.<g>.<b>.
+test "read_screen returns the exact color of every display" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.SystemEnv, ui.ScreenHost } {
+        if (std.sys.Env.var("BLOOD_UI_TEST_SCREEN") ?? "") == "" { return }
+        let read = ui.read_screen()
+        assert read is .Ok
+        if read is .Ok { displays } {
+            let i: u64 = 0
+            while i < displays.len() {
+                let len = displays[i].pixel_w.to_u64() * displays[i].pixel_h.to_u64() * 4
+                assert displays[i].rgba.len() == len
+                assert displays[i].scale > 0.0 && displays[i].width_pt > 0.0
+                let want = std.sys.Env.var("BLOOD_UI_TEST_SCREEN_${displays[i].name}") ?? ""
+                let got = displays[i].pixel(displays[i].pixel_w / 2, displays[i].pixel_h / 2) ?? (0, 0, 0)
+                assert "${got.0}.${got.1}.${got.2}" == want
+                i += 1
+            }
+        }
+    }
+}
