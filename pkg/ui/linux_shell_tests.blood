@@ -4213,6 +4213,108 @@ priv fn run_gpu_probe(probe: str) -> Option<std.sys.Output>
     .Some(run([bin])?)
 }
 
+// FORK PATCH: #12. No GPU is needed: the draw path is text_linux.c and the width is wgpu_linux.c's.
+test "a character the main and fallback faces lack is drawn and measured with the same Fontconfig face" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe = r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "pkg/ui/linux/wgpu_linux.c"
+#include "pkg/ui/linux/text_fallback_linux.h"
+
+#if !UI_LINUX_MEASURE_DIRECT_HB
+#error "this probe must compile the direct HarfBuzz measurement path"
+#endif
+
+static GlyphInst glyphs[512];
+
+// Draws 's' on one line and answers the glyphs; the last one's left edge is in '*last_x'.
+static uint32_t draw(UiText *t, const char *s, uint16_t size_milli, float *last_x) {
+    TextRun run = { .rect = { 0.0f, 0.0f, 4000.0f, 1.5f * (float)size_milli / 16.0f }, .byte_len = (uint32_t)strlen(s),
+                    .size_milli = size_milli, .rgba = { 255, 255, 255, 255 } };
+    ClipRect clips[1];
+    uint32_t clip_count = 0;
+    ui_text_begin_frame(t);
+    uint32_t n = ui_text_shape(t, &run, 1, (const uint8_t *)s, strlen(s), false, glyphs, 0, 512, clips, &clip_count, 1, 0);
+    *last_x = n ? glyphs[n - 1].pos[0] : 0.0f;
+    return n;
+}
+
+// The pen after 's' as drawn (where a bar written after it lands) is the width measured for 's'.
+static void agrees(UiText *t, const char *s, uint16_t size_milli) {
+    float alone = 0.0f, after = 0.0f;
+    char bar[256];
+    snprintf(bar, sizeof(bar), "%s|", s);
+    assert(draw(t, "|", size_milli, &alone) == 1);
+    assert(draw(t, bar, size_milli, &after) >= 1);
+    float width = ui_text_measure(t, 1.0f, (const uint8_t *)s, strlen(s), (float)size_milli / 16.0f, 0, NULL, 0);
+    assert(width > 0.0f && fabsf(after - alone - width) <= 1.0f);
+}
+
+int main(void) {
+    UiText *t = ui_text_create(1.0f);
+    assert(t);
+    // Japanese, Korean, Chinese, a mixed line, Thai, and a private-use character nothing is likely to have.
+    const char *lines[] = { "\u65E5\u672C\u8A9E\u306E\u30C6\u30AD\u30B9\u30C8", "\uD55C\uAE00", "\u4E2D\u6587\u5B57",
+                            "QR \u65E5\u672C \uD55C\uAE00 \u4E2D\u6587 ok", "\u0E01\u0E02", "a\U0010FFFDb" };
+    // More sizes than the sized-face caches hold, so faces are evicted while lines are drawn.
+    for (uint16_t size = 12 * 16; size < 40 * 16; size += 16) {
+        for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) agrees(t, lines[i], size);
+    }
+
+    // What this machine has: a character some face covers is drawn with that face's glyph.
+    static UiFallback found;
+    const uint32_t cps[] = { 0x65E5u, 0xD55Cu, 0x4E2Du, 0x0E01u };
+    for (size_t i = 0; i < sizeof(cps) / sizeof(cps[0]); i++) {
+        int face = ui_fallback_find(&found, cps[i]);
+        if (face < 0) continue;
+        const char *path = NULL;
+        int index = 0;
+        assert(ui_fallback_file(&found, face, &path, &index) && path);
+        // Pushed out of the memo and asked again, the answer is the same.
+        for (uint32_t cp = 0x4000u; cp < 0x4000u + 2u * UI_FALLBACK_MEMO; cp++) ui_fallback_find(&found, cp);
+        assert(ui_fallback_find(&found, cps[i]) == face);
+    }
+    // Two different covered characters draw two different glyphs, not one "missing" box twice.
+    const char *pairs[][2] = { { "\u65E5", "\u672C" }, { "\uD55C", "\uAE00" }, { "\u4E2D", "\u6587" }, { "\u0E01", "\u0E02" } };
+    for (size_t i = 0; i < sizeof(cps) / sizeof(cps[0]); i++) {
+        if (ui_fallback_find(&found, cps[i]) < 0) continue;
+        float x = 0.0f;
+        assert(draw(t, pairs[i][0], 16 * 16, &x) == 1);
+        float u = (float)glyphs[0].uv_pos[0], v = (float)glyphs[0].uv_pos[1];
+        assert(draw(t, pairs[i][1], 16 * 16, &x) == 1);
+        assert((float)glyphs[0].uv_pos[0] != u || (float)glyphs[0].uv_pos[1] != v);
+    }
+    assert(ui_fallback_find(&found, 0x9u) == -1);
+    ui_fallback_free(&found);
+    ui_text_destroy(t);
+    return 0;
+}
+"##
+        let .Some(cflags) = pkg_flags("--cflags")? else { return }
+        let .Some(libs) = pkg_flags("--libs")? else { return }
+        let td = std.r#test.TempDir.with_prefix("ui_linux_fallback")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let src = td.join("fallback.c")?
+        let bin = td.join("fallback.bin")?
+        std.sys.write_text(src, probe)?
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I.", "-DUI_LINUX_HAS_WGPU=0", "-ffunction-sections", "-Wl,--gc-sections"]
+        for f in cflags { argv.push(f.clone()) }
+        for a in [src.clone(), "pkg/ui/linux/text_linux.c"] { argv.push(a.clone()) }
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-o", bin.clone()] { argv.push(a.clone()) }
+        let built = run(argv)?
+        assert built.stderr == ""
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run([bin])?
+        assert ran.stderr == ""
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
+
 test "closing one of two Linux windows keeps the wgpu instance the other still presents with" {
     if std.os.target_os() != 0 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {

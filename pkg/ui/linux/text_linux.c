@@ -22,8 +22,12 @@ UI_LINUX_DEP_LIB("freetype");
 #include FT_TRUETYPE_TABLES_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "text_fallback_linux.h" // FORK PATCH: #12
 
 #define FONT_CACHE   96u
+// FORK PATCH: #12. Sized faces of the looked-up fallbacks, apart from 'fonts' so that opening one
+// never evicts a face a run is still being shaped or drawn with.
+#define FOUND_CACHE  16u
 // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
 #define GLYPH_BITS   14u
 #define GLYPH_CAP    (1u << GLYPH_BITS)
@@ -68,12 +72,13 @@ typedef struct {
     bool     used;
 } GlyphEntry;
 
-// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
+// One shaped glyph: its id in its face, its advance and offsets in pixels. src is that face: 0 the
+// run's, 1 the fixed fallback, 2 + n the looked-up face n (FORK PATCH: #12).
 typedef struct {
     uint32_t gid;
     uint32_t cluster;
     float    adv, dx, dy;
-    bool     fb;
+    uint16_t src;
 } Shaped;
 
 // One cached shaped run: keyed by (font_key, fb_key, byte_len, bytes[0..byte_len]).
@@ -114,6 +119,9 @@ struct UiText {
     hb_buffer_t *buf;
     Shaped       shaped[SHAPE_CAP];
     ShapeEntry   shapes[SHAPE_CACHE_CAP];
+    // FORK PATCH: #12
+    UiFallback   found;
+    SizedFont    found_fonts[FOUND_CACHE];
 };
 
 static float srgb_to_lin(uint8_t c) {
@@ -217,6 +225,10 @@ void ui_text_destroy(UiText *t) {
     for (uint32_t i = 0; i < FONT_CACHE; i++) {
         if (t->fonts[i].used) drop_font(&t->fonts[i]);
     }
+    for (uint32_t i = 0; i < FOUND_CACHE; i++) { // FORK PATCH: #12
+        if (t->found_fonts[i].used) drop_font(&t->found_fonts[i]);
+    }
+    ui_fallback_free(&t->found);
     if (t->buf) hb_buffer_destroy(t->buf);
     if (t->ft) FT_Done_FreeType(t->ft);
     free(t->atlas);
@@ -230,6 +242,9 @@ void ui_text_set_scale(UiText *t, float scale) {
     t->scale = scale;
     for (uint32_t i = 0; i < FONT_CACHE; i++) {
         if (t->fonts[i].used) drop_font(&t->fonts[i]);
+    }
+    for (uint32_t i = 0; i < FOUND_CACHE; i++) { // FORK PATCH: #12
+        if (t->found_fonts[i].used) drop_font(&t->found_fonts[i]);
     }
     t->atlas_full = true;
     forget_shapes(t);
@@ -270,6 +285,8 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     return found.set;
 }
 
+static SizedFont *open_font(UiText *t, SizedFont *f, const char *path, int index, uint32_t key);
+
 // Slot 'slot' at 'size_milli', made on first use and kept in a small LRU; a slot nobody filled
 // is the regular sans.
 static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
@@ -304,8 +321,34 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     // and the face made again for that key is the same face.
     SizedFont *f = &t->fonts[free_ix < FONT_CACHE ? free_ix : cold];
     if (f->used) drop_font(f);
+    return open_font(t, f, ff->path, ff->index, key);
+}
+
+// FORK PATCH: #12. Looked-up face 'found' at 'px_q4', in its own small LRU. The pointer is good
+// until the next call.
+static SizedFont *get_found_font(UiText *t, int found, uint32_t px_q4) {
+    uint32_t key = ((uint32_t)(FALLBACK_SLOT + 1u + (uint32_t)found) << 16) | px_q4;
+    SizedFont *cold = &t->found_fonts[0];
+    for (uint32_t i = 0; i < FOUND_CACHE; i++) {
+        SizedFont *f = &t->found_fonts[i];
+        if (f->used && f->key == key) {
+            f->last_use = ++t->clock;
+            return f;
+        }
+        if (cold->used && (!f->used || f->last_use < cold->last_use)) cold = f;
+    }
+    const char *path = NULL;
+    int index = 0;
+    if (!ui_fallback_file(&t->found, found, &path, &index)) return NULL;
+    if (cold->used) drop_font(cold);
+    return open_font(t, cold, path, index, key);
+}
+
+// Fills the empty entry 'f' with the face in 'path' at the pixel size in the low half of 'key'.
+static SizedFont *open_font(UiText *t, SizedFont *f, const char *path, int index, uint32_t key) {
+    uint32_t px_q4 = key & 0xFFFFu;
     FT_Face face = NULL;
-    if (FT_New_Face(t->ft, ff->path, ff->index, &face) != 0) return NULL;
+    if (FT_New_Face(t->ft, path, index, &face) != 0) return NULL;
     if (FT_Set_Char_Size(face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
         FT_Done_Face(face);
         return NULL;
@@ -343,7 +386,7 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
 }
 
 static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t subbin) {
-    // slot and size 25 bits | glyph 24 | subpixel bin 2.
+    // face and size 32 bits | glyph 24 | subpixel bin 2.
     uint64_t key = ((uint64_t)f->key << 26) | ((uint64_t)(gid & 0xFFFFFFu) << 2) | (uint64_t)(subbin & 3u);
     uint32_t home = (uint32_t)((key * 0x9E3779B97F4A7C15uLL) >> (64u - GLYPH_BITS));
     uint32_t ix = GLYPH_CAP;
@@ -464,12 +507,21 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, 
             .gid = info[i].codepoint, .cluster = info[i].cluster,
             .adv = (float)pos[i].x_advance / 64.0f,
             .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
-            .fb = false,
+            .src = 0u,
         };
-        if (g.gid == 0 && fb) {
-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
+        if (g.gid == 0) {
+            uint32_t cp = ui_utf8_scalar_at(s, len, g.cluster);
+            SizedFont *from = fb;
+            uint16_t src = 1u;
+            FT_UInt fg = from ? FT_Get_Char_Index(from->ft, cp) : 0u;
+            if (!fg) { // FORK PATCH: #12
+                int found = ui_fallback_find(&t->found, cp);
+                from = found >= 0 ? get_found_font(t, found, f->key & 0xFFFFu) : NULL;
+                src = (uint16_t)(2 + found);
+                fg = from ? FT_Get_Char_Index(from->ft, cp) : 0u;
+            }
+            if (fg && FT_Load_Glyph(from->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)from->ft->glyph->advance.x / 64.0f, .src = src };
             }
         }
         t->shaped[i] = g;
@@ -539,7 +591,9 @@ static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const S
     float pen = x_px;
     for (uint32_t i = i0; i < i1; i++) {
         const Shaped *g = &shaped[i];
-        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
+        SizedFont *from = g->src == 0u ? f : g->src == 1u ? fb
+            : get_found_font(t, (int)g->src - 2, f->key & 0xFFFFu); // FORK PATCH: #12
+        if (from) emit_glyph(t, em, from, g->gid, pen + g->dx, base_px, g->dy);
         pen += g->adv;
     }
 }
