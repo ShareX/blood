@@ -1752,3 +1752,103 @@ test "Windows PNG clipboard also publishes CF_DIBV5 and CF_DIB" {
         assert !dk.contains("#include <wchar.h>")
     }
 }
+
+// FORK PATCH: #34
+test "Windows input wires Win32 SendInput, SetCursorPos, GetCursorPos, and mixed-DPI scaling" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let inp: str = std.sys.Fs.read_text("pkg/ui/win/input_win.c")?
+        let pkg: str = std.sys.Fs.read_text("pkg/ui/package.blood")?
+        let stubs: str = std.sys.Fs.read_text("pkg/ui/linux/wayland_stubs.c")?
+        let w_in: str = std.sys.Fs.read_text("pkg/ui/window/input.blood")?
+
+        for sym in [
+            "blood_ui_input_open(",
+            "blood_ui_input_close(",
+            "blood_ui_input_reason(",
+            "blood_ui_input_keys(",
+            "blood_ui_input_move(",
+            "blood_ui_input_wheel(",
+            "blood_ui_input_key(",
+            "blood_ui_input_pointer(",
+            "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2",
+            "EnumDisplayMonitors(",
+            "GetDpiForMonitor",
+            "SetCursorPos(",
+            "GetCursorPos(",
+            "SendInput(",
+            "MOUSEEVENTF_WHEEL",
+            "WHEEL_DELTA",
+            "VK_HOME",
+            "VK_DOWN",
+            "VK_NEXT",
+            "KEYEVENTF_EXTENDEDKEY",
+            "KEYEVENTF_KEYUP",
+            "SRWLOCK",
+            "InitOnceExecuteOnce(",
+            "in_smallest_scale(",
+        ] {
+            assert inp.contains(sym)
+        }
+        assert !inp.contains("<wchar.h>")
+        assert pkg.contains("\"win/input_win.c\"")
+        assert stubs.contains("// FORK PATCH: #34:")
+        assert w_in.contains("Linux or Windows")
+    }
+
+    if std.os.target_os() != 2u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_win_input")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath: str = td.join("win_input_test.c")?
+        let exe: str = td.join("win_input_test.exe")?
+        let c_src: str = r##"#include <math.h>
+#include <stdint.h>
+
+uint64_t blood_ui_input_open(void);
+void     blood_ui_input_close(void);
+uint64_t blood_ui_input_reason(uint8_t *out, uint64_t out_cap);
+uint64_t blood_ui_input_keys(void);
+uint64_t blood_ui_input_move(double x, double y);
+uint64_t blood_ui_input_wheel(int64_t notches);
+uint64_t blood_ui_input_key(uint64_t key);
+uint64_t blood_ui_input_pointer(double *out, uint64_t out_cap);
+
+int main(void) {
+    double pt[2] = { 0.0, 0.0 };
+    uint8_t why[200] = { 0 };
+    if (blood_ui_input_keys() != 0uLL) return 1;
+    if (blood_ui_input_wheel(1) != 0uLL) return 2;
+    if (blood_ui_input_key(0uLL) != 0uLL) return 3;
+    if (blood_ui_input_move(10.0, 10.0) != 0uLL) return 4;
+    if (blood_ui_input_pointer(pt, 2uLL) != 0uLL) return 5;
+    if (blood_ui_input_open() != 0uLL) return 6;
+    if (blood_ui_input_keys() != 1uLL) return 7;
+    if (blood_ui_input_reason(why, sizeof(why)) != 0uLL) return 8;
+    if (blood_ui_input_wheel(0) != 0uLL) return 9;
+    if (blood_ui_input_wheel(101) != 0uLL) return 10;
+    if (blood_ui_input_wheel(-101) != 0uLL) return 11;
+    if (blood_ui_input_key(3uLL) != 0uLL) return 12;
+    if (blood_ui_input_move(NAN, 0.0) != 0uLL) return 13;
+    if (blood_ui_input_move(2e6, 0.0) != 0uLL) return 14;
+    if (blood_ui_input_pointer(pt, 1uLL) != 0uLL) return 15;
+    if (blood_ui_input_pointer(pt, 2uLL) > 1uLL) return 16;
+    blood_ui_input_close();
+    if (blood_ui_input_keys() != 0uLL) return 17;
+    return 0;
+}
+"##
+        std.sys.write_text(cpath, c_src)?
+        let argv: Vec<str> = [
+            "clang.exe", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-fno-gnu-inline-asm",
+            "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS",
+            win_host_target_flag(),
+            "pkg/ui/win/input_win.c", cpath,
+            "-luser32",
+            "-o", exe.clone(),
+        ]
+        let built = run_cmd(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run_cmd([exe])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
