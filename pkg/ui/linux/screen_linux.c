@@ -1078,13 +1078,36 @@ uint64_t blood_ui_screen_name(uint64_t index, uint8_t *out, uint64_t out_cap) {
 uint64_t blood_ui_screen_reason(uint8_t *out, uint64_t out_cap) { return copy_text(g_reason, out, out_cap); }
 
 uint64_t blood_ui_screen_pixels(uint64_t index, uint8_t *dst, uint64_t dst_cap) {
-    if (index >= g_shot_n || !dst) return 0;
+    if (index >= g_shot_n || !dst || !g_shot[index].rgba) return 0;
     size_t n = (size_t)g_shot[index].info.pixel_w * g_shot[index].info.pixel_h * 4u;
     if (dst_cap < n) return 0;
     memcpy(dst, g_shot[index].rgba, n);
     return n;
 }
 
+// Copies the picture pixels [x, x+w) by [y, y+h); 0 when they are not all inside the picture.
+uint64_t blood_ui_screen_area(uint64_t index, uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint8_t *dst, uint64_t dst_cap) {
+    if (index >= g_shot_n || !dst || w == 0 || h == 0) return 0;
+    const Shot *sh = &g_shot[index];
+    if (w > sh->info.pixel_w || h > sh->info.pixel_h || x > sh->info.pixel_w - w || y > sh->info.pixel_h - h) return 0;
+    if (dst_cap < w * h * 4u) return 0;
+    if (sh->direct) {
+        for (uint64_t row = 0; row < h; row++)
+            plain_row(sh->direct, (uint32_t)x, (uint32_t)(y + row), (uint32_t)w, dst + row * w * 4u);
+        return w * h * 4u;
+    }
+    if (!sh->rgba) return 0;
+    for (uint64_t row = 0; row < h; row++)
+        memcpy(dst + row * w * 4u, sh->rgba + ((y + row) * sh->info.pixel_w + x) * 4u, w * 4u);
+    return w * h * 4u;
+}
+
 void blood_ui_screen_free(void) { shots_free(); }
+
+// FORK PATCH: #24: Windows only; a Linux desktop is asked through its compositor.
+uint64_t blood_ui_screen_front_window(double *out, uint64_t out_cap, uint8_t *title, uint64_t title_cap) {
+    (void)out; (void)out_cap; (void)title; (void)title_cap;
+    return 0;
+}
 
 #endif // UI_LINUX_HAS_SHELL

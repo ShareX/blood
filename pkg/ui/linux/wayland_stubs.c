@@ -23,7 +23,8 @@ uint64_t blood_linux_panel_move(uint64_t handle) {
     (void)handle;
     return 0;
 }
-// FORK PATCH: #10: screen reading is Linux-only for now; 3 is "unsupported".
+// FORK PATCH: #10, #23: screen reading is implemented on Linux (screen_linux.c) and Windows (screen_win.c); 3 is "unsupported".
+#if !defined(_WIN32)
 uint64_t blood_ui_screen_read(void) { return 3; }
 uint64_t blood_ui_screen_count(void) { return 0; }
 uint64_t blood_ui_screen_info(uint64_t index, void *out, uint64_t out_cap) {
@@ -53,6 +54,12 @@ uint64_t blood_ui_screen_area(uint64_t index, uint64_t x, uint64_t y, uint64_t w
     (void)index; (void)x; (void)y; (void)w; (void)h; (void)dst; (void)dst_cap;
     return 0;
 }
+// FORK PATCH: #24: Windows only.
+uint64_t blood_ui_screen_front_window(double *out, uint64_t out_cap, uint8_t *title, uint64_t title_cap) {
+    (void)out; (void)out_cap; (void)title; (void)title_cap;
+    return 0;
+}
+#endif
 uint64_t blood_ui_input_open(void) { return 3; }
 void blood_ui_input_close(void) {}
 uint64_t blood_ui_input_reason(uint8_t *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
