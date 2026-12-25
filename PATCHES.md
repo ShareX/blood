@@ -20,11 +20,23 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 5 | `pkg/ui/desktop`, `pkg/ui/linux` | `ui.desktop` refused files and PNG images on the Linux clipboard. | ShareX Blood history | `2068fc65` | Not reported |
 | 6 | `pkg/ui/win/shell_win.c` | The display calls of patch 4 returned nothing on Windows. | ShareX Blood monitor-test | `0ed4be65`, `bb857ac1` | Not reported |
 | 7 | `pkg/ui/win/shell_win.c` | A window and its taskbar button never showed the program's own icon. | ShareX Blood, all tools | `613a6090`, `bb857ac1` | Not reported |
-| 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `6e1043cd`, `bb857ac1` | Not reported |
-| 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Not reported |
+| 8 | `pkg/ui/win/shell_win.c` | A window program started from Explorer kept an empty console open. | ShareX Blood, all tools | `6e1043cd`, `bb857ac1` | Open: [anomalyco/blood#4796](https://github.com/anomalyco/blood/issues/4796) |
+| 9 | `pkg/ui/step.blood` | A wheel event that an `on_input` handler passed skipped the handlers around it and went straight to the scroll view. | ShareX Blood history | `04714ca5` | Open: [anomalyco/blood#4799](https://github.com/anomalyco/blood/issues/4799) |
 | 10 | `pkg/ui` (screen reading, picking surface; Linux, stubs) | A program could not read the pixels on screen or cover the displays to pick one. | ShareX Blood color picker | `4954276d`, `16c72361`, `368a6e33` | Not reported |
-| 11 | `pkg/ui/desktop`, `pkg/ui/linux/clip_host_linux.h` | A program could read only text, files and PNG from the clipboard, not see or read its other formats. | ShareX Blood clipboard-viewer | `7ee678db` | Not reported |
+| 11 | `pkg/ui/desktop`, `pkg/ui/linux/clip_host_linux.h` | A program could read only text, files and PNG from the clipboard, not see or read its other formats. | ShareX Blood clipboard-viewer | `7ee678db` | Open: [anomalyco/blood#4802](https://github.com/anomalyco/blood/issues/4802) |
 | 12 | `pkg/ui/linux` (`text_fallback_linux.h`, drawing and measuring) | A character in neither the text's face nor DejaVu Sans or Noto Sans, such as Japanese, Korean or Chinese, was drawn as a box. | ShareX Blood qr-code | `d14af8d4` | Not reported |
+| 13 | `pkg/ui/linux` (panel origin and size) | A layer-shell panel on Wayland could not say where it was, be moved or be resized while open. | ShareX Blood pin-to-screen | `8fc4a12b` | Open: [anomalyco/blood#4803](https://github.com/anomalyco/blood/issues/4803) |
+| 14 | `pkg/ui/linux/wayland_linux.c` | On Wayland every mouse button arrived as the left one. | ShareX Blood pin-to-screen | `8fc4a12b` | Not reported |
+| 15 | `pkg/ui/linux/wayland_linux.c` | `set_overlay_hits` did nothing for Wayland panels, so their see-through margins caught clicks. | ShareX Blood pin-to-screen | `8fc4a12b` | Not reported |
+| 16 | `pkg/ui/window/wayland.blood`, `pkg/ui/linux` | A live layer panel could not start or stop taking the keyboard. | ShareX Blood pin-to-screen | `8fc4a12b` | Open: [anomalyco/blood#4804](https://github.com/anomalyco/blood/issues/4804) |
+| 17 | `pkg/ui/window/{input,screen}.blood`, `pkg/ui/linux` | A program could not turn the wheel of another window, nor read one part of the screen again and again. | ShareX Blood scrolling-capture | `174592e0` | Not reported |
+| 18 | `pkg/ui/window/wayland.blood`, `pkg/ui/linux` | A panel dragged from its own pointer positions lagged and jumped. | ShareX Blood pin-to-screen | `8fc4a12b` | Open: [anomalyco/blood#4805](https://github.com/anomalyco/blood/issues/4805) |
+| 19 | `pkg/ui/linux/wgpu_linux.c` | Half see-through colours in a see-through window came out too bright. | ShareX Blood pin-to-screen | `7a528d3c` | Open: [anomalyco/blood#4800](https://github.com/anomalyco/blood/issues/4800) |
+| 20 | `pkg/ui/desktop`, `pkg/ui/linux`, `pkg/ui/package.blood` | A Linux program had no open or save dialog, and D-Bus support was never compiled in. | ShareX Blood tools | `c9a9cc77` | Not reported |
+| 21 | `pkg/ui/linux/screen_linux.c`, `pkg/ui/window/screen.blood` | A screen picture could not include the mouse pointer. | ShareX Blood screen-recorder | `174592e0` | Not reported |
+| 22 | `pkg/ui/step.blood` | Typing in a text field set off the window's shortcuts: Space, letters, Backspace and arrows never reached the field when a `View.key` used them. | ShareX Blood video-editor | `a2ffb0c5` | Open: [anomalyco/blood#4801](https://github.com/anomalyco/blood/issues/4801) |
+| 23 | `pkg/ui/win/{screen_win.c,shell_win.c}`, `pkg/ui/window/shell.blood`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood` | Windows had no screen reading (`blood_ui_screen_*`), no picking cover (`Window.open_cover`), and dropped right/middle mouse buttons. | ShareX Blood capture (SHAREX-NB1) | `cd9c6ae4` | Not reported |
+| 24 | `pkg/ui/win/{screen_win.c,shell_win.c}`, `pkg/ui/window/screen.blood`, `pkg/ui/linux/{screen_linux.c,wayland_stubs.c}` | A Windows program could not ask which window is in front, held only 16 global hotkeys, and a cover opened by a hotkey did not get the keyboard, so Esc did not close it. | ShareX Blood capture (SHAREX-NB1) | `cd9c6ae4` | Not reported |
 
 ## Details
 
@@ -116,7 +128,74 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     its own shaping rules (Arabic joining, Indic reordering) is not shaped. Test:
     `pkg/ui/linux_shell_tests.blood`, "a character the main and fallback faces lack".
 
-Next candidates, from the ShareX Blood plan: secondary
-(right) click delivery in `pkg/ui`, and a Windows arm64 target.
+13. On Wayland, `Window.panel_origin` and `set_panel_origin` work on a layer-shell panel through its margins,
+    and a size change is committed with them. A panel that is not shown yet keeps the request and sends it with
+    its first commit. Test for 13 to 16 and 18: `pkg/ui/linux_shell_tests.blood`, "Wayland button bit mapping
+    and layer panel helpers handle guards cleanly", where a socket stands in for the compositor.
+
+14. A pointer button is packed in bits 16 and 17 (left 0, right 1, middle 2), as `ui.engine.BUTTON_SHIFT` in
+    `core.blood` expects. Other buttons send nothing.
+
+15. The overlay hit rectangles become the surface's input region, so a click outside them reaches the window
+    below.
+
+16. `Window.set_layer_keyboard` changes a live panel between `None`, `Exclusive` and `OnDemand`. Hyprland focuses
+    an `OnDemand` panel as soon as it opens, so a passive one opens with `None` and changes on the first click.
+
+17. `input_open`, `input_move`, `input_wheel`, `input_key` and `input_close` send real input to the desktop, only
+    for Home, Down and Page Down: Wayland through `wlr-virtual-pointer` and `virtual-keyboard`, X11 through XTEST
+    (optional, `xcb-xtest`). GNOME and KDE on Wayland have neither and answer `Unsupported`, as do Windows and
+    macOS. `read_screen_area` reads only the display it needs, and `ScreenHost` may now be called from any thread,
+    each with its own picture. Run by hand on Hyprland and Sway.
+
+18. `Window.begin_panel_move` lets the panel follow the pointer until the left button is released. Wayland uses
+    `relative-pointer-unstable-v1` where it exists, because positions inside a panel are measured from wherever
+    the panel was at that moment, and sends one move per frame callback. X11 uses root positions. Run by hand on
+    nested Hyprland (scales 1, 1.25, 1.5) and Sway (1.25). Two displays and X11 are not tested by hand.
+
+19. The renderer blends in linear light and left premultiplied linear colour encoded as sRGB, while desktops
+    blend sRGB colour times alpha. A see-through window now draws to a texture first and one more step writes
+    what the desktop expects. An opaque window skips it. Test: `pkg/ui/linux_shell_tests.blood`, "a see-through
+    Linux window leaves the pixels that a desktop blends"; it needs a GPU and `libwgpu_native.so` in
+    `/usr/local/lib`, and passes without checking otherwise.
+
+20. `open_files` and `save_file` ask the desktop's `org.freedesktop.portal.FileChooser` over libdbus. The dialog is
+    tied to the program's window (X11 window id, or `xdg-foreign-unstable-v2` on Wayland). While it is open the
+    window still answers the desktop but drops clicks and keys; closing the window closes the dialog and answers
+    `Cancelled`. A saved name without an extension gets the first one offered, and the user is asked again when
+    that file exists. No portal answers `Unsupported`. `package.blood` now names the D-Bus header folders: before
+    this, a packaged program was built without them, so the portal screenshots of 10 were missing too. Fedora
+    keeps one of them in `/usr/lib64`, which the manifest check refuses, so a program built on Fedora has
+    neither. Tests: `pkg/ui/linux_shell_tests.blood` with a stand-in portal on a private bus. Run by hand on
+    Sway with the GTK portal.
+
+21. `read_screen_area_with_pointer` is `read_screen_area` with the mouse pointer painted in by the compositor
+    (`overlay_cursor` of `wlr-screencopy`). The portal and X11 pictures have no pointer. An upright XRGB/ARGB
+    display is now converted a row at a time instead of a call for each pixel, for a caller that records video.
+    `read_screen_area_again` keeps the connection, the shared buffer and the caller's picture memory between
+    reads until `end_screen_reading`; one read of a whole 4K display no longer allocates and wipes it each time.
+    `ask_screen_area_ahead` lets the compositor copy the next picture while the program works on this one.
+
+22. `bound_key_slot` now asks `field_takes_key` before a window or scope shortcut. An editable single-line field with
+    the focus takes the keys that type, erase, move the caret, select all, undo and redo; copy and cut only while
+    text is selected; paste stays with the window when it binds it. `View.on_key` on the focused node still comes
+    first. Test: `pkg/ui/field_shortcut_tests.blood`.
+
+23. `pkg/ui/win/screen_win.c` implements the `blood_ui_screen_*` ABI on Windows using Per-Monitor V2 DPI awareness
+    and GDI `BitBlt` (`SRCCOPY | CAPTUREBLT`) into top-down 32-bit DIB sections per monitor (matching `shell_win.c`'s
+    `EnumDisplayMonitors` order, zeroing pixel memory with `SecureZeroMemory`, and painting the cursor when
+    requested). `Window.open_cover` now allows Windows (`target_os() == 2`), and `pkg/ui/win/shell_win.c` opens
+    borderless topmost square-cornered cover windows pinned to each monitor's exact physical rect (keeping bounds
+    across `WM_DPICHANGED`, closing on `VK_ESCAPE`, focusing the cover under the pointer, and seeding an initial
+    `EV_MOVE`). `shell_win.c` also packs `WM_RBUTTONDOWN`/`WM_RBUTTONUP` (button 1) and
+    `WM_MBUTTONDOWN`/`WM_MBUTTONUP` (button 2) in bits 16..17 matching `ui.engine.BUTTON_SHIFT`. Test:
+    `pkg/ui/win_shell_tests.blood`.
+
+24. `ui.front_window` answers the title and the visible frame of the window in front, on Windows, in the points
+    of `read_screen` (`GetForegroundWindow`, `DWMWA_EXTENDED_FRAME_BOUNDS`). `None` on other systems. A Windows
+    shell window holds 64 global hotkeys instead of 16. A pressed hotkey lets the program it starts take the
+    keyboard, and a cover window takes it even when Windows refuses the first call, so Esc closes it. Test: `pkg/ui/win_shell_tests.blood`.
+
+Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
 Drop a patch when an upstream release has it. Drop the fork when none is left.
