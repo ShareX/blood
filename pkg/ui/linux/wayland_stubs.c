@@ -26,6 +26,8 @@ uint64_t blood_linux_panel_move(uint64_t handle) {
 // FORK PATCH: #10, #23: screen reading is implemented on Linux (screen_linux.c) and Windows (screen_win.c); 3 is "unsupported".
 #if !defined(_WIN32)
 uint64_t blood_ui_screen_read(void) { return 3; }
+// FORK PATCH: #25
+uint64_t blood_ui_screen_read_pointer(void) { return 3; }
 uint64_t blood_ui_screen_count(void) { return 0; }
 uint64_t blood_ui_screen_info(uint64_t index, void *out, uint64_t out_cap) {
     (void)index; (void)out; (void)out_cap;

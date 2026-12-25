@@ -146,8 +146,8 @@ static void paint_cursor_on_dc(HDC mem_dc, RECT mon_rc) {
     memset(&ci, 0, sizeof(ci));
     ci.cbSize = sizeof(ci);
     if (!GetCursorInfo(&ci) || (ci.flags & CURSOR_SHOWING) == 0u || !ci.hCursor) return;
-    if (ci.ptScreenPos.x < mon_rc.left - 128 || ci.ptScreenPos.x > mon_rc.right + 128 ||
-        ci.ptScreenPos.y < mon_rc.top - 128 || ci.ptScreenPos.y > mon_rc.bottom + 128) return;
+    if (ci.ptScreenPos.x < mon_rc.left - 256 || ci.ptScreenPos.x > mon_rc.right + 256 ||
+        ci.ptScreenPos.y < mon_rc.top - 256 || ci.ptScreenPos.y > mon_rc.bottom + 256) return;
     ICONINFO ii;
     memset(&ii, 0, sizeof(ii));
     int hx = 0, hy = 0;
@@ -290,6 +290,14 @@ uint64_t blood_ui_screen_read(void) {
     int status = read_windows();
     if (status != SCREEN_OK) shots_free();
     return (uint64_t)status;
+}
+
+// FORK PATCH: #25
+uint64_t blood_ui_screen_read_pointer(void) {
+    g_pointer = true;
+    uint64_t status = blood_ui_screen_read();
+    g_pointer = false;
+    return status;
 }
 
 uint64_t blood_ui_screen_read_at(int64_t x, int64_t y) {

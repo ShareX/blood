@@ -34,6 +34,14 @@ UI_LINUX_DEP_LIB("xcb-randr");
 #else
 #define SCREEN_HAS_RANDR 0
 #endif
+// FORK PATCH: #25: composite the X11 mouse pointer when requested.
+#if __has_include(<xcb/xfixes.h>)
+#include <xcb/xfixes.h>
+#define SCREEN_HAS_XFIXES 1
+UI_LINUX_DEP_LIB("xcb-xfixes");
+#else
+#define SCREEN_HAS_XFIXES 0
+#endif
 #include "third_party/wlr-screencopy-unstable-v1-client-protocol.h"
 #include "third_party/xdg-output-unstable-v1-client-protocol.h"
 UI_LINUX_DEP_LIB("wayland-client");
@@ -949,6 +957,76 @@ static int x11_add(xcb_connection_t *c, const xcb_screen_t *scr, const char *nam
     return status;
 }
 
+// FORK PATCH: #25: alpha-blend a premultiplied ARGB32 cursor onto an opaque RGBA display picture.
+static void blend_argb_cursor(
+    uint8_t *dst_rgba, uint32_t dw, uint32_t dh,
+    int32_t dx, int32_t dy,
+    const uint32_t *cursor_argb, uint32_t cw, uint32_t ch
+) {
+    if (!dst_rgba || !cursor_argb || dw == 0 || dh == 0 || cw == 0 || ch == 0) return;
+    for (uint32_t sy = 0; sy < ch; sy++) {
+        int32_t ty = dy + (int32_t)sy;
+        if (ty < 0 || (uint32_t)ty >= dh) continue;
+        for (uint32_t sx = 0; sx < cw; sx++) {
+            int32_t tx = dx + (int32_t)sx;
+            if (tx < 0 || (uint32_t)tx >= dw) continue;
+            uint32_t p = cursor_argb[(size_t)sy * cw + sx];
+            uint32_t a = (p >> 24) & 0xffu;
+            if (a == 0u) continue;
+            uint32_t sr = (p >> 16) & 0xffu;
+            uint32_t sg = (p >> 8) & 0xffu;
+            uint32_t sb = p & 0xffu;
+            uint8_t *d = dst_rgba + ((size_t)(uint32_t)ty * dw + (uint32_t)tx) * 4u;
+            if (a == 255u) {
+                d[0] = (uint8_t)sr;
+                d[1] = (uint8_t)sg;
+                d[2] = (uint8_t)sb;
+                d[3] = 255u;
+            } else {
+                uint32_t inv = 255u - a;
+                uint32_t r = sr + ((uint32_t)d[0] * inv + 127u) / 255u;
+                uint32_t g = sg + ((uint32_t)d[1] * inv + 127u) / 255u;
+                uint32_t b = sb + ((uint32_t)d[2] * inv + 127u) / 255u;
+                d[0] = (uint8_t)(r > 255u ? 255u : r);
+                d[1] = (uint8_t)(g > 255u ? 255u : g);
+                d[2] = (uint8_t)(b > 255u ? 255u : b);
+                d[3] = 255u;
+            }
+        }
+    }
+}
+
+#if SCREEN_HAS_XFIXES
+static void x11_paint_cursor(xcb_connection_t *c) {
+    const xcb_query_extension_reply_t *ext = xcb_get_extension_data(c, &xcb_xfixes_id);
+    if (!ext || !ext->present) return;
+    xcb_xfixes_query_version_reply_t *ver = xcb_xfixes_query_version_reply(
+        c, xcb_xfixes_query_version(c, 4, 0), NULL);
+    if (!ver) return;
+    free(ver);
+    xcb_xfixes_get_cursor_image_reply_t *cur = xcb_xfixes_get_cursor_image_reply(
+        c, xcb_xfixes_get_cursor_image(c), NULL);
+    if (!cur) return;
+    uint32_t cw = cur->width, ch = cur->height;
+    int len = xcb_xfixes_get_cursor_image_cursor_image_length(cur);
+    const uint32_t *pix = xcb_xfixes_get_cursor_image_cursor_image(cur);
+    if (pix && cw > 0 && ch > 0 && len > 0 && (uint64_t)cw * ch <= (uint64_t)len) {
+        int32_t cx = (int32_t)cur->x - (int32_t)cur->xhot;
+        int32_t cy = (int32_t)cur->y - (int32_t)cur->yhot;
+        for (uint32_t i = 0; i < g_shot_n; i++) {
+            Shot *sh = &g_shot[i];
+            if (!sh->rgba) continue;
+            blend_argb_cursor(
+                sh->rgba, sh->info.pixel_w, sh->info.pixel_h,
+                cx - sh->info.origin_x, cy - sh->info.origin_y,
+                pix, cw, ch
+            );
+        }
+    }
+    free(cur);
+}
+#endif
+
 static int read_x11(void) {
     int screen_no = 0;
     xcb_connection_t *c = xcb_connect(NULL, &screen_no);
@@ -996,6 +1074,10 @@ static int read_x11(void) {
 #endif
     if (status == SCREEN_OK && g_shot_n == 0)
         status = !wanted(0, 0, scr->width_in_pixels, scr->height_in_pixels) ? unavailable("no display is there") : x11_add(c, scr, "display-0", 0, 0, scr->width_in_pixels, scr->height_in_pixels);
+#if SCREEN_HAS_XFIXES
+    // FORK PATCH: #25
+    if (status == SCREEN_OK && g_pointer && g_shot_n > 0) x11_paint_cursor(c);
+#endif
     xcb_disconnect(c);
     return status;
 }
@@ -1013,6 +1095,14 @@ uint64_t blood_ui_screen_read(void) {
     else status = unavailable("there is no display (WAYLAND_DISPLAY or DISPLAY)");
     if (status != SCREEN_OK) shots_free();
     return (uint64_t)status;
+}
+
+// FORK PATCH: #25
+uint64_t blood_ui_screen_read_pointer(void) {
+    g_pointer = true;
+    uint64_t status = blood_ui_screen_read();
+    g_pointer = false;
+    return status;
 }
 
 uint64_t blood_ui_screen_read_at(int64_t x, int64_t y) {
