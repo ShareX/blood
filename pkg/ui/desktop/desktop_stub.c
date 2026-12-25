@@ -2,6 +2,7 @@
 #define _GNU_SOURCE /* FORK PATCH: #11 */
 #include "desktop_abi.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,11 @@
 extern int32_t blood_linux_clip_set(const uint8_t *data, uint64_t len, uint32_t is_png) __attribute__((weak));
 extern int32_t blood_linux_clip_get(uint32_t is_png, uint8_t **out, uint64_t *out_len) __attribute__((weak));
 #define CLIP_HOST 1
+/* FORK PATCH: #20: file dialogs, also from the window host. Flags: 1 save, 2 folders, 4 several. */
+extern int32_t blood_linux_file_dialog(
+    const char *title, const char *accept, const char *dir, const char *name, const char *exts_nl,
+    uint32_t flags, uint8_t **out, uint64_t *out_len
+) __attribute__((weak));
 #include "linux/clip_formats_linux.h" /* FORK PATCH: #11 */
 #endif
 
@@ -63,6 +69,73 @@ static void stub_clear_out(uint64_t *out_token, uint64_t *out_len) {
     if (out_len != NULL) *out_len = 0;
 }
 
+/* FORK PATCH: #20 */
+typedef struct DialogText {
+    const uint8_t *ptr;
+    uint64_t len;
+    char *text;
+} DialogText;
+
+static bool dialog_exts_ok(const char *exts) {
+    size_t run = 0;
+    for (const char *p = exts; *p; p++) {
+        if (*p == '\n') {
+            if (run == 0) return false;
+            run = 0;
+            continue;
+        }
+        if ((unsigned char)*p <= 0x20 || strchr("\x7f./\\;*?[]", *p) != NULL) return false;
+        run++;
+    }
+    return run > 0;
+}
+
+/* `in` holds title, prompt, folder, file name and extensions, each optional. */
+static int32_t dialog_run(DialogText in[5], uint32_t flags, uint64_t *out_token, uint64_t *out_len) {
+    if (out_token == NULL || out_len == NULL || out_token == out_len) return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    stub_clear_out(out_token, out_len);
+    int32_t status = BLOOD_DESKTOP_OK;
+    for (int i = 0; i < 5 && status == BLOOD_DESKTOP_OK; i++) {
+        if (in[i].len == 0) continue;
+        if (in[i].ptr == NULL || in[i].len > BLOOD_DESKTOP_MAX_INPUT_BYTES || memchr(in[i].ptr, 0, (size_t)in[i].len) != NULL) {
+            status = BLOOD_DESKTOP_ERR_INVALID_ARG;
+            break;
+        }
+        in[i].text = malloc((size_t)in[i].len + 1u);
+        if (in[i].text == NULL) {
+            status = BLOOD_DESKTOP_ERR_FAILED;
+            break;
+        }
+        memcpy(in[i].text, in[i].ptr, (size_t)in[i].len);
+        in[i].text[in[i].len] = 0;
+    }
+    if (status == BLOOD_DESKTOP_OK && in[4].text != NULL && !dialog_exts_ok(in[4].text)) status = BLOOD_DESKTOP_ERR_INVALID_ARG;
+    if (status == BLOOD_DESKTOP_OK) {
+        status = BLOOD_DESKTOP_ERR_UNSUPPORTED;
+#ifdef CLIP_HOST
+        if (blood_linux_file_dialog != NULL) {
+            uint8_t *data = NULL;
+            uint64_t len = 0;
+            status = blood_linux_file_dialog(in[0].text, in[1].text, in[2].text, in[3].text, in[4].text, flags, &data, &len);
+            if (status == BLOOD_DESKTOP_OK && data != NULL && len > 0 && len <= BLOOD_DESKTOP_MAX_RESULT_BYTES) {
+                clip_result_drop();
+                clip_result = data;
+                clip_result_len = len;
+                *out_token = ++clip_result_token;
+                *out_len = len;
+            } else {
+                free(data);
+                if (status == BLOOD_DESKTOP_OK) status = BLOOD_DESKTOP_ERR_FAILED;
+            }
+        }
+#else
+        (void)flags;
+#endif
+    }
+    for (int i = 0; i < 5; i++) free(in[i].text);
+    return status;
+}
+
 int32_t blood_ui_desktop_open_files(
     const uint8_t *title, uint64_t title_len,
     const uint8_t *prompt, uint64_t prompt_len,
@@ -72,13 +145,20 @@ int32_t blood_ui_desktop_open_files(
     uint64_t *out_token,
     uint64_t *out_len
 ) {
-    (void)title; (void)title_len;
-    (void)prompt; (void)prompt_len;
-    (void)dir; (void)dir_len;
-    (void)exts_nl; (void)exts_nl_len;
-    (void)flags;
-    stub_clear_out(out_token, out_len);
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    const uint32_t both = BLOOD_DESKTOP_OPEN_FILES | BLOOD_DESKTOP_OPEN_DIRS;
+    if ((flags & ~(both | BLOOD_DESKTOP_OPEN_MULTI)) != 0 || (flags & both) == 0) {
+        stub_clear_out(out_token, out_len);
+        return BLOOD_DESKTOP_ERR_INVALID_ARG;
+    }
+    /* Like Windows, one dialog cannot pick both files and folders. */
+    if ((flags & both) == both) {
+        stub_clear_out(out_token, out_len);
+        return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    }
+    DialogText in[5] = { { title, title_len, NULL }, { prompt, prompt_len, NULL }, { dir, dir_len, NULL },
+                         { NULL, 0, NULL }, { exts_nl, exts_nl_len, NULL } };
+    return dialog_run(in, ((flags & BLOOD_DESKTOP_OPEN_DIRS) != 0 ? 2u : 0u) | ((flags & BLOOD_DESKTOP_OPEN_MULTI) != 0 ? 4u : 0u),
+                      out_token, out_len);
 }
 
 int32_t blood_ui_desktop_save_file(
@@ -90,13 +170,9 @@ int32_t blood_ui_desktop_save_file(
     uint64_t *out_token,
     uint64_t *out_len
 ) {
-    (void)title; (void)title_len;
-    (void)prompt; (void)prompt_len;
-    (void)dir; (void)dir_len;
-    (void)default_name; (void)default_name_len;
-    (void)exts_nl; (void)exts_nl_len;
-    stub_clear_out(out_token, out_len);
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    DialogText in[5] = { { title, title_len, NULL }, { prompt, prompt_len, NULL }, { dir, dir_len, NULL },
+                         { default_name, default_name_len, NULL }, { exts_nl, exts_nl_len, NULL } };
+    return dialog_run(in, 1u, out_token, out_len);
 }
 
 uint64_t blood_ui_desktop_result_copy(uint64_t token, uint8_t *out, uint64_t out_cap) {

@@ -18,6 +18,7 @@
 #include "third_party/xdg-output-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
 #include "third_party/relative-pointer-unstable-v1-client-protocol.h" // FORK PATCH: #18
+#include "third_party/xdg-foreign-unstable-v2-client-protocol.h" // FORK PATCH: #20
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif

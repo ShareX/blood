@@ -182,9 +182,11 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
     let out = run(["pkg-config", what.clone(), "freetype2", "harfbuzz", "fontconfig", "wayland-client", "xkbcommon", "xcb"])?
     if out.status is std.sys.Exit.Code { code: 0 } {
         let flags = std.text.split_whitespace(out.stdout)
-        let xr = run(["pkg-config", what.clone(), "xcb-randr"])?
-        if xr.status is std.sys.Exit.Code { code: 0 } {
-            for f in std.text.split_whitespace(xr.stdout) { flags.push(f.clone()) }
+        for extra in ["xcb-randr", "dbus-1"] {
+            let xr = run(["pkg-config", what.clone(), extra.clone()])?
+            if xr.status is std.sys.Exit.Code { code: 0 } {
+                for f in std.text.split_whitespace(xr.stdout) { flags.push(f.clone()) }
+            }
         }
         Option<Vec<str>>.Some { value: flags }
     } else {
@@ -237,6 +239,38 @@ test "the Linux file and PNG clipboard encodes URI lists, keeps local files, off
         assert ran.stderr == ""
         assert ran.status is std.sys.Exit.Code { code: 0 }
         assert ran.stdout.contains("clip ok")
+    }
+}
+
+const BUS_CONF: str = "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context=\"default\"><allow send_destination=\"*\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>"
+
+// FORK PATCH: #20: against a stand-in portal on a private bus, so no dialog opens.
+test "Linux open and save dialogs ask the desktop portal, keep every path, add a missing extension and drop clicks meanwhile" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if !std.sys.Fs.exists("/usr/bin/dbus-run-session")? { return }
+        let cflags = match pkg_flags("--cflags")? { .Some(value) => value, .None => return }
+        let libs = match pkg_flags("--libs")? { .Some(value) => value, .None => return }
+        let td = std.r#test.TempDir.with_prefix("ui_linux_dialog")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin: str = td.join("dialog.bin")?
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror", "-DUI_LINUX_HAS_WGPU=0", "-ffunction-sections", "-Wl,--gc-sections"]
+        for f in cflags { argv.push(f.clone()) }
+        for file in ["file_dialog_test", "wgpu", "text", "a11y", "protocols"] { argv.push("pkg/ui/linux/${file}_linux.c") }
+        argv.push("pkg/ui/desktop/desktop_stub.c")
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-pthread", "-o", bin.clone()] { argv.push(a.clone()) }
+        let built = run(argv)?
+        assert built.stderr == ""
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        // A bus that starts no service, or the real portal would answer and show a dialog.
+        let conf: str = td.join("bus.conf")?
+        std.sys.write_text(conf, BUS_CONF)?
+        let dir: str = td.path().clone()
+        let ran = run(["dbus-run-session", "--config-file=${conf}", "--", bin, dir])?
+        assert ran.stderr == ""
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+        assert ran.stdout.contains("file dialog ok")
     }
 }
 
