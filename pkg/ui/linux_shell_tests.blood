@@ -6954,3 +6954,259 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+
+// FORK PATCH: #26
+test "Linux tray serves StatusNotifierItem and DBusMenu over a private D-Bus session" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_tray_dbus")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("tray_test.c")?
+        let bpath = td.join("tray_test")?
+        let src = r#"
+#include "pkg/ui/linux/tray_linux.c"
+#include <dbus/dbus.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(void) {
+    // 1. Unit check RGBA -> ARGB big-endian conversion
+    uint8_t px[4] = { 0x11, 0x22, 0x33, 0xaa };
+    uint8_t *be = rgba_to_argb_be(px, 1u, 1u);
+    if (!be || be[0] != 0xaa || be[1] != 0x11 || be[2] != 0x22 || be[3] != 0x33) return 1;
+    free(be);
+
+    // 2. Live D-Bus session test (DBUS_SESSION_BUS_ADDRESS set by dbus-run-session)
+    uint8_t icon[16] = {
+        255, 0, 0, 255,   0, 255, 0, 255,
+        0, 0, 255, 255,   255, 255, 255, 128
+    };
+    uint64_t h = blood_ui_tray_open(
+        (const uint8_t *)"sharex-test", 11u,
+        (const uint8_t *)"ShareX Test", 11u,
+        (const uint8_t *)"Ready", 5u,
+        icon, sizeof(icon), 2u, 2u
+    );
+    if (h == 0uLL) return 2;
+
+    const char *menu = "10\t1\tOpen Window\n0\t4\t\n20\t3\tAuto Upload\n30\t0\tDisabled Item\n";
+    if (blood_ui_tray_set_menu(h, (const uint8_t *)menu, strlen(menu)) != 1uLL) return 3;
+    // Regression: >255-byte multi-byte UTF-8 tooltip must truncate on a codepoint boundary without D-Bus SIGABRT.
+    char long_tip[400];
+    size_t pos = 0u;
+    while (pos + 4u < sizeof(long_tip) - 1u) {
+        long_tip[pos++] = (char)0xF0; long_tip[pos++] = (char)0x9F;
+        long_tip[pos++] = (char)0x93; long_tip[pos++] = (char)0xB8;
+    }
+    long_tip[pos] = '\0';
+    if (blood_ui_tray_set_tooltip(h, (const uint8_t *)long_tip, pos) != 1uLL) return 4;
+    if (!dbus_validate_utf8(g_tray->tooltip, NULL)) return 15;
+
+    // Wait briefly for thread startup
+    struct timespec ts = { 0, 60000000L };
+    nanosleep(&ts, NULL);
+
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *cli = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+    if (!cli) return 5;
+    dbus_connection_set_exit_on_disconnect(cli, FALSE);
+
+    char target[128];
+    snprintf(target, sizeof(target), "org.kde.StatusNotifierItem-%ld-1", (long)getpid());
+
+    // Call Activate on /StatusNotifierItem
+    DBusMessage *m = dbus_message_new_method_call(target, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate");
+    int32_t ax = 0, ay = 0;
+    dbus_message_append_args(m, DBUS_TYPE_INT32, &ax, DBUS_TYPE_INT32, &ay, DBUS_TYPE_INVALID);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!rep) return 6;
+    dbus_message_unref(rep);
+
+    // Call Properties.Get(Id)
+    m = dbus_message_new_method_call(target, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get");
+    const char *iface = "org.kde.StatusNotifierItem", *prop = "Id";
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!rep) return 7;
+    DBusMessageIter it, v;
+    const char *got_id = NULL;
+    if (!dbus_message_iter_init(rep, &it) || dbus_message_iter_get_arg_type(&it) != DBUS_TYPE_VARIANT) return 8;
+    dbus_message_iter_recurse(&it, &v);
+    dbus_message_iter_get_basic(&v, &got_id);
+    if (!got_id || strcmp(got_id, "sharex-test") != 0) return 9;
+    dbus_message_unref(rep);
+
+    // Call DBusMenu GetLayout(0, -1, [])
+    m = dbus_message_new_method_call(target, "/MenuBar", "com.canonical.dbusmenu", "GetLayout");
+    int32_t pid = 0, depth = -1;
+    DBusMessageIter mi, ma;
+    dbus_message_iter_init_append(m, &mi);
+    dbus_message_iter_append_basic(&mi, DBUS_TYPE_INT32, &pid);
+    dbus_message_iter_append_basic(&mi, DBUS_TYPE_INT32, &depth);
+    dbus_message_iter_open_container(&mi, DBUS_TYPE_ARRAY, "s", &ma);
+    dbus_message_iter_close_container(&mi, &ma);
+    rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!rep) return 10;
+    dbus_message_unref(rep);
+
+    // Call Properties.Get(ToolTip) to verify truncated multi-byte UTF-8 marshals cleanly.
+    m = dbus_message_new_method_call(target, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get");
+    const char *tip_prop = "ToolTip";
+    dbus_message_append_args(m, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &tip_prop, DBUS_TYPE_INVALID);
+    rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!rep) return 16;
+    dbus_message_unref(rep);
+
+    // Call DBusMenu Event on disabled (30) and unknown (999) items: neither may queue an event.
+    int32_t bad_ids[2] = { 30, 999 };
+    const char *ev_id = "clicked", *empty = "";
+    uint32_t stamp = 0u;
+    for (int bi = 0; bi < 2; bi++) {
+        m = dbus_message_new_method_call(target, "/MenuBar", "com.canonical.dbusmenu", "Event");
+        dbus_message_iter_init_append(m, &mi);
+        dbus_message_iter_append_basic(&mi, DBUS_TYPE_INT32, &bad_ids[bi]);
+        dbus_message_iter_append_basic(&mi, DBUS_TYPE_STRING, &ev_id);
+        DBusMessageIter mv;
+        dbus_message_iter_open_container(&mi, DBUS_TYPE_VARIANT, "s", &mv);
+        dbus_message_iter_append_basic(&mv, DBUS_TYPE_STRING, &empty);
+        dbus_message_iter_close_container(&mi, &mv);
+        dbus_message_iter_append_basic(&mi, DBUS_TYPE_UINT32, &stamp);
+        rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+        dbus_message_unref(m);
+        if (!rep) return 17;
+        dbus_message_unref(rep);
+    }
+
+    // Call DBusMenu Event(20, "clicked", variant(""), 0)
+    m = dbus_message_new_method_call(target, "/MenuBar", "com.canonical.dbusmenu", "Event");
+    int32_t cid = 20;
+    dbus_message_iter_init_append(m, &mi);
+    dbus_message_iter_append_basic(&mi, DBUS_TYPE_INT32, &cid);
+    dbus_message_iter_append_basic(&mi, DBUS_TYPE_STRING, &ev_id);
+    DBusMessageIter mv;
+    dbus_message_iter_open_container(&mi, DBUS_TYPE_VARIANT, "s", &mv);
+    dbus_message_iter_append_basic(&mv, DBUS_TYPE_STRING, &empty);
+    dbus_message_iter_close_container(&mi, &mv);
+    dbus_message_iter_append_basic(&mi, DBUS_TYPE_UINT32, &stamp);
+    rep = dbus_connection_send_with_reply_and_block(cli, m, 2000, &err);
+    dbus_message_unref(m);
+    if (!rep) return 11;
+    dbus_message_unref(rep);
+
+    // Poll both queued events in FIFO order: Activate, then Menu(20)
+    uint32_t ev[2] = { 0u, 0u };
+    if (blood_ui_tray_poll(h, ev, 2uLL) != 1uLL || ev[0] != 1u || ev[1] != 0u) return 12;
+    if (blood_ui_tray_poll(h, ev, 2uLL) != 1uLL || ev[0] != 2u || ev[1] != 20u) return 13;
+    if (blood_ui_tray_poll(h, ev, 2uLL) != 0uLL) return 14;
+
+    dbus_connection_close(cli);
+    dbus_connection_unref(cli);
+    blood_ui_tray_close(h);
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let argv: Vec<str> = [
+            cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror",
+            "-I.", "-Ipkg/ui", "-Ipkg/ui/linux",
+            "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include",
+            cpath, "-ldbus-1", "-lpthread",
+            "-o", bpath.clone(),
+        ]
+        let built = run(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run(["dbus-run-session", "--", bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
+
+// FORK PATCH: #28
+test "Linux desktop notifications clamp UTF-8 cleanly and talk to org.freedesktop.Notifications" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_notify_dbus")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("notify_test.c")?
+        let bpath = td.join("notify_test")?
+        let src = r#"
+#include "pkg/ui/linux/tray_linux.c"
+#include <dbus/dbus.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <string.h>
+
+static atomic_bool g_n_stop = false;
+static atomic_bool g_n_ready = false;
+static atomic_int  g_n_seen = 0;
+
+static void *mock_notify_thread(void *arg) {
+    (void)arg;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+    if (!bus) return NULL;
+    dbus_connection_set_exit_on_disconnect(bus, FALSE);
+    dbus_bus_request_name(bus, "org.freedesktop.Notifications", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+    atomic_store(&g_n_ready, true);
+    while (!atomic_load(&g_n_stop)) {
+        dbus_connection_read_write(bus, 20);
+        DBusMessage *m;
+        while ((m = dbus_connection_pop_message(bus)) != NULL) {
+            if (dbus_message_is_method_call(m, "org.freedesktop.Notifications", "Notify")) {
+                atomic_fetch_add(&g_n_seen, 1);
+                DBusMessage *rep = dbus_message_new_method_return(m);
+                uint32_t nid = 42u;
+                dbus_message_append_args(rep, DBUS_TYPE_UINT32, &nid, DBUS_TYPE_INVALID);
+                dbus_connection_send(bus, rep, NULL);
+                dbus_connection_flush(bus);
+                dbus_message_unref(rep);
+            }
+            dbus_message_unref(m);
+        }
+    }
+    dbus_connection_close(bus);
+    dbus_connection_unref(bus);
+    return NULL;
+}
+
+int main(void) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, mock_notify_thread, NULL) != 0) return 1;
+    for (int i = 0; i < 100 && !atomic_load(&g_n_ready); i++) {
+        struct timespec ts = { 0, 10000000L };
+        nanosleep(&ts, NULL);
+    }
+    // >255-byte title and >1023-byte body of 3-byte UTF-8 chars (mid-codepoint truncation boundary).
+    char title[400], body[1200];
+    size_t tp = 0u, bp = 0u;
+    while (tp + 3u < sizeof(title) - 1u) { title[tp++] = (char)0xE2; title[tp++] = (char)0x9C; title[tp++] = (char)0x93; }
+    title[tp] = '\0';
+    while (bp + 3u < sizeof(body) - 1u) { body[bp++] = (char)0xE6; body[bp++] = (char)0x97; body[bp++] = (char)0xA5; }
+    body[bp] = '\0';
+    uint64_t ok = blood_ui_notify((const uint8_t *)"ShareX", 6u, (const uint8_t *)title, tp, (const uint8_t *)body, bp);
+    atomic_store(&g_n_stop, true);
+    pthread_join(th, NULL);
+    if (ok != 1uLL || atomic_load(&g_n_seen) != 1) return 2;
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let argv: Vec<str> = [
+            cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror",
+            "-I.", "-Ipkg/ui", "-Ipkg/ui/linux",
+            "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include",
+            cpath, "-ldbus-1", "-lpthread",
+            "-o", bpath.clone(),
+        ]
+        let built = run(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run(["dbus-run-session", "--", bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}

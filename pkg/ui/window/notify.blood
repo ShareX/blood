@@ -1,0 +1,22 @@
+/// FORK PATCH: #28: lightweight desktop notifications (Windows Shell_NotifyIcon NIF_INFO toast, Linux org.freedesktop.Notifications D-Bus).
+namespace ui
+
+/// Native extension for desktop notifications.
+pub shareable extern service NotifyHost {
+    priv fn notify(app: [u8], title: [u8], body: [u8]) -> u64 = "blood_ui_notify"
+}
+
+/// Sends a desktop notification without spawning a subprocess.
+/// On Windows uses `Shell_NotifyIconW` (`NIF_INFO`, rendered as a native Toast notification on Windows 10/11,
+/// reusing the active `ui.Tray` icon when open). On Linux calls `org.freedesktop.Notifications.Notify` over D-Bus.
+/// Returns `true` when accepted by the desktop, `false` when unsupported or unavailable.
+pub fn notify_desktop(app: str, title: str, body: str) -> bool needs { ui.NotifyHost } {
+    if title.is_empty() && body.is_empty() { return false }
+    ui.NotifyHost.notify(app, title, body) != 0u64
+}
+
+test "notify_desktop rejects empty title and body without calling the host" {
+    provide { ui.NotifyHost } {
+        assert !ui.notify_desktop("ShareX", "", "")
+    }
+}
