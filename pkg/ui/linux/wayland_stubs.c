@@ -33,4 +33,22 @@ uint64_t blood_ui_screen_pixels(uint64_t index, uint8_t *dst, uint64_t dst_cap) 
     return 0;
 }
 void blood_ui_screen_free(void) {}
+// FORK PATCH: #17: one-display reading, also Linux/Windows only.
+uint64_t blood_ui_screen_read_at(int64_t x, int64_t y) { (void)x; (void)y; return 3; }
+uint64_t blood_ui_screen_read_at_pointer(int64_t x, int64_t y) { (void)x; (void)y; return 3; }
+uint64_t blood_ui_screen_stay(int64_t x, int64_t y, uint64_t pointer) { (void)x; (void)y; (void)pointer; return 3; }
+void blood_ui_screen_stay_ahead(int64_t x, int64_t y, uint64_t pointer) { (void)x; (void)y; (void)pointer; }
+void blood_ui_screen_stay_end(void) {}
+uint64_t blood_ui_screen_area(uint64_t index, uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint8_t *dst, uint64_t dst_cap) {
+    (void)index; (void)x; (void)y; (void)w; (void)h; (void)dst; (void)dst_cap;
+    return 0;
+}
+uint64_t blood_ui_input_open(void) { return 3; }
+void blood_ui_input_close(void) {}
+uint64_t blood_ui_input_reason(uint8_t *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
+uint64_t blood_ui_input_keys(void) { return 0; }
+uint64_t blood_ui_input_move(double x, double y) { (void)x; (void)y; return 0; }
+uint64_t blood_ui_input_wheel(int64_t notches) { (void)notches; return 0; }
+uint64_t blood_ui_input_key(uint64_t key) { (void)key; return 0; }
+uint64_t blood_ui_input_pointer(double *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
 #endif

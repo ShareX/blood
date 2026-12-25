@@ -45,7 +45,7 @@ priv struct ScreenInfo {
 }
 
 /// Native extension for `read_screen`.
-pub extern service ScreenHost {
+pub shareable extern service ScreenHost {
     priv fn read() -> u64 = "blood_ui_screen_read"
     priv fn count() -> u64 = "blood_ui_screen_count"
     priv fn info(index: u64, mut out: [ScreenInfo]) -> u64 = "blood_ui_screen_info"
@@ -53,6 +53,14 @@ pub extern service ScreenHost {
     priv fn reason(mut out: [u8]) -> u64 = "blood_ui_screen_reason"
     priv fn pixels(index: u64, mut out: [u8]) -> u64 = "blood_ui_screen_pixels"
     priv fn free() = "blood_ui_screen_free"
+    // FORK PATCH: #17
+    priv fn read_at(x: i64, y: i64) -> u64 = "blood_ui_screen_read_at"
+    // FORK PATCH: #21
+    priv fn read_at_pointer(x: i64, y: i64) -> u64 = "blood_ui_screen_read_at_pointer"
+    priv fn stay(x: i64, y: i64, pointer: u64) -> u64 = "blood_ui_screen_stay"
+    priv fn stay_ahead(x: i64, y: i64, pointer: u64) = "blood_ui_screen_stay_ahead"
+    priv fn stay_end() = "blood_ui_screen_stay_end"
+    priv fn area(index: u64, x: u64, y: u64, w: u64, h: u64, mut out: [u8]) -> u64 = "blood_ui_screen_area"
 }
 
 priv fn screen_text(bytes: [u8], n: u64) -> str {
@@ -68,7 +76,7 @@ priv fn screen_text(bytes: [u8], n: u64) -> str {
 /// Reads every display now. The pictures live only in the returned value and in host memory that is
 /// zeroed and freed before this returns; drop the value to free the rest. Nothing is read at any
 /// other time. On a GNOME or KDE desktop this may show a permission dialog and wait for it (60 s).
-/// Call it from one thread at a time.
+/// Any thread may call it; each has its own picture.
 pub fn read_screen() -> ui.ScreenRead needs { ui.ScreenHost } {
     let status = ui.ScreenHost.read()
     defer ui.ScreenHost.free()
@@ -90,12 +98,7 @@ pub fn read_screen() -> ui.ScreenRead needs { ui.ScreenHost } {
         if ui.ScreenHost.info(i, mut info) != 1 { return .Unavailable { reason: "a screen picture went missing" } }
         let shape = info[0]
         let len = shape.pixel_w.to_u64() * shape.pixel_h.to_u64() * 4
-        let rgba = Vec.with_capacity<u8>(len)
-        let k: u64 = 0
-        while k < len {
-            rgba.push(0)
-            k += 1
-        }
+        let rgba = Vec.filled<u8>(len, 0)
         if ui.ScreenHost.pixels(i, mut rgba) != len {
             return .Unavailable { reason: "a screen picture could not be copied" }
         }
@@ -116,6 +119,148 @@ pub fn read_screen() -> ui.ScreenRead needs { ui.ScreenHost } {
     }
     if displays.len() == 0 { return .Unavailable { reason: "no display is connected" } }
     .Ok { displays }
+}
+
+/// FORK PATCH: #17: reads only the rectangle `(x, y, w, h)`, in logical desktop points, of the
+/// display that holds its top-left corner; what lies outside that display is cut off. For a program
+/// that reads one place again and again: the other displays are not read. The answer holds one
+/// `DisplayShot` whose origin and size are those of the rectangle. Same rules as `read_screen`.
+pub fn read_screen_area(x: i32, y: i32, w: u32, h: u32) -> ui.ScreenRead needs { ui.ScreenHost } {
+    screen_area(ui.ScreenHost.read_at(x.to_i64(), y.to_i64()), x, y, w, h)
+}
+
+/// FORK PATCH: #21: `read_screen_area` with the mouse pointer in the picture, where the compositor can
+/// paint it (`wlr-screencopy`). On other desktops the picture has no pointer.
+pub fn read_screen_area_with_pointer(x: i32, y: i32, w: u32, h: u32) -> ui.ScreenRead needs { ui.ScreenHost } {
+    screen_area(ui.ScreenHost.read_at_pointer(x.to_i64(), y.to_i64()), x, y, w, h)
+}
+
+/// Outcome of `read_screen_area_again`.
+pub enum AreaRead {
+    /// The picture is in `rgba`: `pixel_w * pixel_h * 4` bytes, laid out as in `DisplayShot`.
+    Ok { pixel_w: u32, pixel_h: u32 }
+    Cancelled
+    Denied
+    Unsupported
+    Unavailable { reason: str }
+}
+
+/// FORK PATCH: #21: `read_screen_area` for a program that records: the picture goes into `rgba`, whose
+/// memory is used again while the size stays the same, and the connection to the desktop stays open on
+/// this thread. The last picture stays in host memory too, so call `end_screen_reading` on the same
+/// thread when done. `pointer` as in `read_screen_area_with_pointer`.
+pub fn read_screen_area_again(x: i32, y: i32, w: u32, h: u32, pointer: bool, mut rgba: Vec<u8>) -> ui.AreaRead needs { ui.ScreenHost } {
+    let status = ui.ScreenHost.stay(x.to_i64(), y.to_i64(), if pointer { 1 } else { 0 })
+    defer ui.ScreenHost.free()
+    if status == 1 { return .Cancelled }
+    if status == 2 { return .Denied }
+    if status == 3 { return .Unsupported }
+    if status != 0 {
+        let text: [u8; 200] = [0; 200]
+        let n = ui.ScreenHost.reason(mut text)
+        return .Unavailable { reason: screen_text(text, n) }
+    }
+    let i: u64 = 0
+    while i < ui.ScreenHost.count() {
+        let info: [ScreenInfo; 1] = [ScreenInfo {
+            origin_x: 0, origin_y: 0, width_pt: 0.0, height_pt: 0.0, scale: 0.0, pixel_w: 0, pixel_h: 0
+        }]
+        if ui.ScreenHost.info(i, mut info) != 1 { return .Unavailable { reason: "a screen picture went missing" } }
+        let shape = info[0]
+        let at_x = x.to_f64() - shape.origin_x.to_f64()
+        let at_y = y.to_f64() - shape.origin_y.to_f64()
+        if at_x >= 0.0 && at_y >= 0.0 && at_x < shape.width_pt && at_y < shape.height_pt {
+            let (px, pw) = area_axis(at_x, w.to_f64(), shape.width_pt, shape.pixel_w)
+            let (py, ph) = area_axis(at_y, h.to_f64(), shape.height_pt, shape.pixel_h)
+            if pw == 0 || ph == 0 { return .Unavailable { reason: "the area is empty" } }
+            let len = pw * ph * 4
+            if rgba.len() != len { rgba = Vec.filled<u8>(len, 0) }
+            if ui.ScreenHost.area(i, px, py, pw, ph, mut rgba) != len {
+                return .Unavailable { reason: "a screen picture could not be copied" }
+            }
+            return .Ok { pixel_w: pw.to_u32(), pixel_h: ph.to_u32() }
+        }
+        i += 1
+    }
+    .Unavailable { reason: "no display is there" }
+}
+
+/// Asks for the next picture of `read_screen_area_again` before it is read, so the desktop copies it
+/// while the program does other work. That read, with the same place and `pointer`, then shows the
+/// moment of this call. Does nothing where the desktop has no such copy.
+pub fn ask_screen_area_ahead(x: i32, y: i32, pointer: bool) needs { ui.ScreenHost } {
+    ui.ScreenHost.stay_ahead(x.to_i64(), y.to_i64(), if pointer { 1 } else { 0 })
+}
+
+/// Closes what `read_screen_area_again` keeps open on this thread and wipes its picture.
+pub fn end_screen_reading() needs { ui.ScreenHost } { ui.ScreenHost.stay_end() }
+
+/// The answer for a read that ended with `status`.
+priv fn screen_area(status: u64, x: i32, y: i32, w: u32, h: u32) -> ui.ScreenRead needs { ui.ScreenHost } {
+    defer ui.ScreenHost.free()
+    if status == 1 { return .Cancelled }
+    if status == 2 { return .Denied }
+    if status == 3 { return .Unsupported }
+    if status != 0 {
+        let text: [u8; 200] = [0; 200]
+        let n = ui.ScreenHost.reason(mut text)
+        return .Unavailable { reason: screen_text(text, n) }
+    }
+    // The portal always answers with every display.
+    let i: u64 = 0
+    while i < ui.ScreenHost.count() {
+        let info: [ScreenInfo; 1] = [ScreenInfo {
+            origin_x: 0, origin_y: 0, width_pt: 0.0, height_pt: 0.0, scale: 0.0, pixel_w: 0, pixel_h: 0
+        }]
+        if ui.ScreenHost.info(i, mut info) != 1 { return .Unavailable { reason: "a screen picture went missing" } }
+        let shape = info[0]
+        let at_x = x.to_f64() - shape.origin_x.to_f64()
+        let at_y = y.to_f64() - shape.origin_y.to_f64()
+        if at_x >= 0.0 && at_y >= 0.0 && at_x < shape.width_pt && at_y < shape.height_pt {
+            let (px, pw) = area_axis(at_x, w.to_f64(), shape.width_pt, shape.pixel_w)
+            let (py, ph) = area_axis(at_y, h.to_f64(), shape.height_pt, shape.pixel_h)
+            if pw == 0 || ph == 0 { return .Unavailable { reason: "the area is empty" } }
+            let len = pw * ph * 4
+            let rgba = Vec.filled<u8>(len, 0)
+            if ui.ScreenHost.area(i, px, py, pw, ph, mut rgba) != len {
+                return .Unavailable { reason: "a screen picture could not be copied" }
+            }
+            let label: [u8; 64] = [0; 64]
+            let label_n = ui.ScreenHost.name(i, mut label)
+            return .Ok { displays: [ui.DisplayShot {
+                name: screen_text(label, label_n)
+                origin_x: x
+                origin_y: y
+                width_pt: pw.to_f64() * shape.width_pt / shape.pixel_w.to_f64()
+                height_pt: ph.to_f64() * shape.height_pt / shape.pixel_h.to_f64()
+                scale: shape.scale
+                pixel_w: pw.to_u32()
+                pixel_h: ph.to_u32()
+                rgba
+            }] }
+        }
+        i += 1
+    }
+    .Unavailable { reason: "no display is there" }
+}
+
+/// First pixel and pixel count of `size` points from point `at`, cut to the display.
+priv fn area_axis(at: f64, size: f64, points: f64, pixels: u32) -> (u64, u64) {
+    let all = pixels.to_u64()
+    if !(points > 0.0) || !(size > 0.0) || all == 0 { return (0, 0) }
+    let per = pixels.to_f64() / points
+    let from = (at * per + 0.5).to_u64()
+    let to = ((at + size) * per + 0.5).to_u64()
+    let end = if to > all { all } else { to }
+    if from >= end { (0, 0) } else { (from, end - from) }
+}
+
+test "an area of a display turns into whole pixels and stops at the edge" {
+    assert area_axis(0.0, 100.0, 1920.0, 1920) == (0, 100)
+    assert area_axis(10.0, 100.0, 1280.0, 1920) == (15, 150)
+    assert area_axis(1200.0, 100.0, 1280.0, 1920) == (1800, 120)
+    assert area_axis(1280.0, 5.0, 1280.0, 1920) == (0, 0)
+    assert area_axis(0.0, 0.0, 1280.0, 1920) == (0, 0)
 }
 
 /// The picture pixel under point `(x, y)` of a view `view_w` by `view_h` that covers this display.
