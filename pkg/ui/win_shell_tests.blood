@@ -1629,6 +1629,8 @@ test "Windows shell wires screen capture, picking cover windows, and right/middl
 
         for sym in [
             "blood_ui_screen_read(",
+            // FORK PATCH: #25
+            "blood_ui_screen_read_pointer(",
             "blood_ui_screen_read_at(",
             "blood_ui_screen_read_at_pointer(",
             "blood_ui_screen_stay(",
