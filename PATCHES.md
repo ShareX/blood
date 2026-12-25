@@ -42,6 +42,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 27 | `pkg/ui/window/raise.blood`, `pkg/ui/linux/{shell_linux.h,shell_linux.c,wayland_linux.c,x11_linux.c,protocols_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c` | Showing a window that was already visible (or minimized) was a no-op and could not raise it to the front. | ShareX Blood sharex | `5e62df49` | Not reported |
 | 28 | `pkg/ui/window/notify.blood`, `pkg/ui/linux/{tray_linux.c,wayland_stubs.c}`, `pkg/ui/win/tray_win.c`, `pkg/ui/desktop/win/desktop_win.c` | Windows had no desktop notifications (`blood_ui_desktop_notify` returned Unsupported) and Linux notifications needed a subprocess. | ShareX Blood sharex | `a9848e9c` | Not reported |
 | 29 | `pkg/ui/window/{hotkeys.blood,shell.blood}`, `pkg/ui/linux/{global_shortcuts_linux.c,x11_linux.c,shell_linux.h,shell_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c`, `pkg/ui/package.blood` | Linux had no global hotkeys outside Hyprland: no X11 root key grabs and no `org.freedesktop.portal.GlobalShortcuts` client. | ShareX Blood sharex | `5e62df49` | Not reported |
+| 30 | `compiler/llvm/{llvm_rt_prelude.blood,llvm_unit_rt.blood,llvm_unit_rt_tests.blood}`, `compiler/llvm/runtime/trap_sites.blood` | `x86_64-apple-darwin` (Intel macOS) LLVM codegen failed in Apple clang with `unsupported relocation with subtraction expression` on cross-shard trap-site records (`{ i32, i32 }` PC-relative subtraction to an `external hidden` function-name global). | ShareX Blood macos-x64 | `470283ef` | Not reported |
 
 ## Details
 
@@ -239,6 +240,15 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     by `pkg/ui/linux/global_shortcuts_linux.c` implementing `CreateSession`, `BindShortcuts`, `Activated` signal
     queue, and `Session.Close`). Tests: `pkg/ui/window/hotkeys.blood` and live mock portal D-Bus test in
     `pkg/ui/linux_shell_tests.blood`.
+
+30. Direct-pointer trap-site records on `x86_64-apple-darwin`: Mach-O x86_64 forbids 32-bit PC-relative
+    subtraction relocations against undefined (`external hidden`) symbols defined in another shard, which broke
+    every multi-shard Intel macOS build with `unsupported relocation with subtraction expression`. Added
+    `site_uses_direct_ptr(target)` in `compiler/llvm/runtime/trap_sites.blood` so `x86_64-apple-darwin` emits
+    and decodes `{ ptr, i32[, ptr] }` records (with matching `@.rt_site` and `among` handler layout in
+    `llvm_rt_prelude.blood` and `llvm_unit_rt.blood`) while keeping compact `{ i32, i32[, i32] }` on all other
+    targets. Tests: `compiler/llvm/llvm_unit_rt_tests.blood` (`trap site records use direct pointers on x86_64
+    macOS and relative offsets on arm64 macOS` + full 24-test suite).
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
