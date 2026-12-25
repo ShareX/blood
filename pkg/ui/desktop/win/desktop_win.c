@@ -1352,6 +1352,216 @@ int32_t blood_ui_desktop_clipboard_read_png(uint64_t *out_token, uint64_t *out_l
     return BLOOD_DESKTOP_OK;
 }
 
+// FORK PATCH: #33: also publish CF_DIBV5 and CF_DIB when writing PNG to the Windows clipboard
+// so Paint, Win+V Clipboard History, browsers, and other Windows apps see the image.
+typedef struct {
+    UINT32 GdiplusVersion;
+    void *DebugEventCallback;
+    BOOL SuppressBackgroundThread;
+    BOOL SuppressExternalCodecs;
+} desktop_gdip_startup_input_t;
+
+typedef struct {
+    INT X;
+    INT Y;
+    INT Width;
+    INT Height;
+} desktop_gdip_rect_t;
+
+typedef struct {
+    UINT Width;
+    UINT Height;
+    INT Stride;
+    INT PixelFormat;
+    void *Scan0;
+    UINT_PTR Reserved;
+} desktop_gdip_bitmap_data_t;
+
+typedef INT (WINAPI *PFN_GdiplusStartup)(ULONG_PTR *, const desktop_gdip_startup_input_t *, void *);
+typedef void (WINAPI *PFN_GdiplusShutdown)(ULONG_PTR);
+typedef INT (WINAPI *PFN_GdipCreateBitmapFromStream)(IStream *, void **);
+typedef INT (WINAPI *PFN_GdipGetImageWidth)(void *, UINT *);
+typedef INT (WINAPI *PFN_GdipGetImageHeight)(void *, UINT *);
+typedef INT (WINAPI *PFN_GdipBitmapLockBits)(void *, const desktop_gdip_rect_t *, UINT, INT, desktop_gdip_bitmap_data_t *);
+typedef INT (WINAPI *PFN_GdipBitmapUnlockBits)(void *, desktop_gdip_bitmap_data_t *);
+typedef INT (WINAPI *PFN_GdipDisposeImage)(void *);
+
+#define DESKTOP_GDIP_LOCK_READ 0x0001u
+#define DESKTOP_GDIP_FMT_32BPP_ARGB 0x0026200A
+#define DESKTOP_CLIP_DIB_MAX_PIXELS (64uLL * 1024uLL * 1024uLL)
+
+static void desktop_png_to_dib_hglobals(
+    const uint8_t *png,
+    uint64_t png_len,
+    HGLOBAL *out_dibv5,
+    HGLOBAL *out_dib
+) {
+    *out_dibv5 = NULL;
+    *out_dib = NULL;
+    HMODULE mod = LoadLibraryW(L"gdiplus.dll");
+    if (mod == NULL) return;
+
+    PFN_GdiplusStartup pStartup = (PFN_GdiplusStartup)(void *)GetProcAddress(mod, "GdiplusStartup");
+    PFN_GdiplusShutdown pShutdown = (PFN_GdiplusShutdown)(void *)GetProcAddress(mod, "GdiplusShutdown");
+    PFN_GdipCreateBitmapFromStream pFromStream = (PFN_GdipCreateBitmapFromStream)(void *)GetProcAddress(mod, "GdipCreateBitmapFromStream");
+    PFN_GdipGetImageWidth pGetWidth = (PFN_GdipGetImageWidth)(void *)GetProcAddress(mod, "GdipGetImageWidth");
+    PFN_GdipGetImageHeight pGetHeight = (PFN_GdipGetImageHeight)(void *)GetProcAddress(mod, "GdipGetImageHeight");
+    PFN_GdipBitmapLockBits pLockBits = (PFN_GdipBitmapLockBits)(void *)GetProcAddress(mod, "GdipBitmapLockBits");
+    PFN_GdipBitmapUnlockBits pUnlockBits = (PFN_GdipBitmapUnlockBits)(void *)GetProcAddress(mod, "GdipBitmapUnlockBits");
+    PFN_GdipDisposeImage pDispose = (PFN_GdipDisposeImage)(void *)GetProcAddress(mod, "GdipDisposeImage");
+    if (!pStartup || !pShutdown || !pFromStream || !pGetWidth || !pGetHeight || !pLockBits || !pUnlockBits || !pDispose) {
+        FreeLibrary(mod);
+        return;
+    }
+
+    ULONG_PTR token = 0u;
+    desktop_gdip_startup_input_t si = { 0 };
+    si.GdiplusVersion = 1u;
+    if (pStartup(&token, &si, NULL) != 0) {
+        FreeLibrary(mod);
+        return;
+    }
+
+    HGLOBAL hsrc = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)png_len);
+    IStream *stream = NULL;
+    void *bitmap = NULL;
+    if (hsrc != NULL) {
+        void *dst = GlobalLock(hsrc);
+        if (dst != NULL) {
+            memcpy(dst, png, (size_t)png_len);
+            GlobalUnlock(hsrc);
+            if (FAILED(CreateStreamOnHGlobal(hsrc, TRUE, &stream))) {
+                GlobalFree(hsrc);
+                stream = NULL;
+            }
+        } else {
+            GlobalFree(hsrc);
+        }
+    }
+
+    if (stream != NULL && pFromStream(stream, &bitmap) == 0 && bitmap != NULL) {
+        UINT w = 0u, h = 0u;
+        if (pGetWidth(bitmap, &w) == 0 && pGetHeight(bitmap, &h) == 0 &&
+            w > 0u && h > 0u && w <= 16384u && h <= 16384u &&
+            (uint64_t)w * (uint64_t)h <= DESKTOP_CLIP_DIB_MAX_PIXELS) {
+            desktop_gdip_rect_t rect = { 0, 0, (INT)w, (INT)h };
+            desktop_gdip_bitmap_data_t bdata = { 0 };
+            if (pLockBits(bitmap, &rect, DESKTOP_GDIP_LOCK_READ, DESKTOP_GDIP_FMT_32BPP_ARGB, &bdata) == 0 &&
+                bdata.Scan0 != NULL) {
+                size_t row_bytes = (size_t)w * 4u;
+                size_t pixel_bytes = row_bytes * (size_t)h;
+
+                HGLOBAL hv5 = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(sizeof(BITMAPV5HEADER) + pixel_bytes));
+                if (hv5 != NULL) {
+                    uint8_t *p = (uint8_t *)GlobalLock(hv5);
+                    if (p != NULL) {
+                        BITMAPV5HEADER v5 = { 0 };
+                        v5.bV5Size = (DWORD)sizeof(BITMAPV5HEADER);
+                        v5.bV5Width = (LONG)w;
+                        v5.bV5Height = (LONG)h;
+                        v5.bV5Planes = 1u;
+                        v5.bV5BitCount = 32u;
+                        v5.bV5Compression = BI_BITFIELDS;
+                        v5.bV5SizeImage = (DWORD)pixel_bytes;
+                        v5.bV5RedMask = 0x00FF0000u;
+                        v5.bV5GreenMask = 0x0000FF00u;
+                        v5.bV5BlueMask = 0x000000FFu;
+                        v5.bV5AlphaMask = 0xFF000000u;
+                        v5.bV5CSType = LCS_sRGB;
+                        v5.bV5Intent = LCS_GM_IMAGES;
+                        memcpy(p, &v5, sizeof(v5));
+                        uint8_t *dst_px = p + sizeof(BITMAPV5HEADER);
+                        for (UINT y = 0u; y < h; y++) {
+                            const uint8_t *src_row = (const uint8_t *)bdata.Scan0 + (ptrdiff_t)y * (ptrdiff_t)bdata.Stride;
+                            memcpy(dst_px + (size_t)(h - 1u - y) * row_bytes, src_row, row_bytes);
+                        }
+                        GlobalUnlock(hv5);
+                        *out_dibv5 = hv5;
+                    } else {
+                        GlobalFree(hv5);
+                    }
+                }
+
+                HGLOBAL hdib = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(sizeof(BITMAPINFOHEADER) + pixel_bytes));
+                if (hdib != NULL) {
+                    uint8_t *p = (uint8_t *)GlobalLock(hdib);
+                    if (p != NULL) {
+                        BITMAPINFOHEADER bi = { 0 };
+                        bi.biSize = (DWORD)sizeof(BITMAPINFOHEADER);
+                        bi.biWidth = (LONG)w;
+                        bi.biHeight = (LONG)h;
+                        bi.biPlanes = 1u;
+                        bi.biBitCount = 32u;
+                        bi.biCompression = BI_RGB;
+                        bi.biSizeImage = (DWORD)pixel_bytes;
+                        memcpy(p, &bi, sizeof(bi));
+                        uint8_t *dst_px = p + sizeof(BITMAPINFOHEADER);
+                        for (UINT y = 0u; y < h; y++) {
+                            const uint8_t *src_row = (const uint8_t *)bdata.Scan0 + (ptrdiff_t)y * (ptrdiff_t)bdata.Stride;
+                            memcpy(dst_px + (size_t)(h - 1u - y) * row_bytes, src_row, row_bytes);
+                        }
+                        GlobalUnlock(hdib);
+                        *out_dib = hdib;
+                    } else {
+                        GlobalFree(hdib);
+                    }
+                }
+
+                pUnlockBits(bitmap, &bdata);
+            }
+        }
+        pDispose(bitmap);
+    }
+
+    if (stream != NULL) IStream_Release(stream);
+    pShutdown(token);
+    FreeLibrary(mod);
+}
+
+static int32_t desktop_clipboard_write_png_multi(
+    UINT fmt_png,
+    HGLOBAL hpng,
+    HGLOBAL hdibv5,
+    HGLOBAL hdib
+) {
+    HWND owner = CreateWindowExW(0u, L"STATIC", L"", 0u, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    if (owner == NULL) {
+        GlobalFree(hpng);
+        if (hdibv5 != NULL) GlobalFree(hdibv5);
+        if (hdib != NULL) GlobalFree(hdib);
+        return BLOOD_DESKTOP_ERR_FAILED;
+    }
+    int32_t status = BLOOD_DESKTOP_ERR_FAILED;
+    BOOL opened = FALSE;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (OpenClipboard(owner)) {
+            opened = TRUE;
+            break;
+        }
+        Sleep(10u);
+    }
+    if (opened) {
+        if (EmptyClipboard()) {
+            if (SetClipboardData(fmt_png, hpng) != NULL) {
+                hpng = NULL;
+                status = BLOOD_DESKTOP_OK;
+                if (hdibv5 != NULL && SetClipboardData(CF_DIBV5, hdibv5) != NULL) {
+                    hdibv5 = NULL;
+                }
+                if (hdib != NULL && SetClipboardData(CF_DIB, hdib) != NULL) {
+                    hdib = NULL;
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    if (hpng != NULL) GlobalFree(hpng);
+    if (hdibv5 != NULL) GlobalFree(hdibv5);
+    if (hdib != NULL) GlobalFree(hdib);
+    DestroyWindow(owner);
+    return status;
+}
+
 int32_t blood_ui_desktop_clipboard_write_png(const uint8_t *png, uint64_t png_len) {
     if (png == NULL || png_len == 0u ||
         png_len > BLOOD_DESKTOP_MAX_CLIPBOARD_PNG_BYTES || png_len > (uint64_t)SIZE_MAX) {
@@ -1370,7 +1580,12 @@ int32_t blood_ui_desktop_clipboard_write_png(const uint8_t *png, uint64_t png_le
     memcpy(dst, png, (size_t)png_len);
     GlobalUnlock(hmem);
 
-    return desktop_clipboard_write_hmem(fmt, hmem);
+    // FORK PATCH: #33: also populate CF_DIBV5 and CF_DIB from the decoded PNG.
+    HGLOBAL hdibv5 = NULL;
+    HGLOBAL hdib = NULL;
+    desktop_png_to_dib_hglobals(png, png_len, &hdibv5, &hdib);
+
+    return desktop_clipboard_write_png_multi(fmt, hmem, hdibv5, hdib);
 }
 
 // ---- Unsupported desktop integrations ----
