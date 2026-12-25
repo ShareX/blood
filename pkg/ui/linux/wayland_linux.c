@@ -35,6 +35,7 @@ typedef struct {
     LinuxShell *shell;
     struct zwlr_layer_shell_v1 *manager;
     struct zwlr_layer_surface_v1 *surface;
+    struct zxdg_exporter_v2 *exporter; // FORK PATCH: #20
     LayerRequest request;
     uint32_t requested_w, requested_h;
     bool closed;
@@ -1209,6 +1210,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
     } else if (s->is_panel && !s->panel_move.rel_mgr && strcmp(iface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
         s->panel_move.rel_mgr = wl_registry_bind(reg, name, &zwp_relative_pointer_manager_v1_interface, 1); // FORK PATCH: #18
+    } else if (!s->is_panel && !state->exporter && strcmp(iface, zxdg_exporter_v2_interface.name) == 0) {
+        state->exporter = wl_registry_bind(reg, name, &zxdg_exporter_v2_interface, 1); // FORK PATCH: #20
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1358,6 +1361,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
         else
             wl_proxy_destroy((struct wl_proxy *)reg->manager);
     }
+    if (reg && reg->exporter) zxdg_exporter_v2_destroy(reg->exporter);
     destroy_toplevel(s);
     wayland_drop_frame(s);
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
