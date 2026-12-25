@@ -30,7 +30,14 @@ Package {
         linux: Link {
             c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c", "linux/screen_linux.c", "linux/input_linux.c"]
             include_dirs: ["linux", "linux/third_party", "mac"]
-            c_flags: ["-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include"]
+            // FORK PATCH: #20. D-Bus keeps its headers in two folders of its own; without them a
+            // Linux program is built without portal screenshots (#10) and file dialogs.
+            // (Fedora keeps the second one in /usr/lib64, which a package may not name.)
+            c_flags: [
+                "-std=c23", "-I/usr/include/freetype2", "-I/usr/include/harfbuzz", "-I/usr/local/include",
+                "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include",
+                "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-I/usr/lib/aarch64-linux-gnu/dbus-1.0/include",
+            ]
             libs: [
                 "m",
                 "optional=wayland-client",

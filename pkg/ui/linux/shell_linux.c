@@ -2538,6 +2538,7 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 }
 
 #include "clip_host_linux.h" // FORK PATCH: #5
+#include "file_dialog_linux.h" // FORK PATCH: #20
 
 
 #else
