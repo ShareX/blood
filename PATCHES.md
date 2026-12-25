@@ -43,6 +43,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 28 | `pkg/ui/window/notify.blood`, `pkg/ui/linux/{tray_linux.c,wayland_stubs.c}`, `pkg/ui/win/tray_win.c`, `pkg/ui/desktop/win/desktop_win.c` | Windows had no desktop notifications (`blood_ui_desktop_notify` returned Unsupported) and Linux notifications needed a subprocess. | ShareX Blood sharex | `a9848e9c` | Not reported |
 | 29 | `pkg/ui/window/{hotkeys.blood,shell.blood}`, `pkg/ui/linux/{global_shortcuts_linux.c,x11_linux.c,shell_linux.h,shell_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c`, `pkg/ui/package.blood` | Linux had no global hotkeys outside Hyprland: no X11 root key grabs and no `org.freedesktop.portal.GlobalShortcuts` client. | ShareX Blood sharex | `5e62df49` | Not reported |
 | 30 | `compiler/llvm/{llvm_rt_prelude.blood,llvm_unit_rt.blood,llvm_unit_rt_tests.blood}`, `compiler/llvm/runtime/trap_sites.blood` | `x86_64-apple-darwin` (Intel macOS) LLVM codegen failed in Apple clang with `unsupported relocation with subtraction expression` on cross-shard trap-site records (`{ i32, i32 }` PC-relative subtraction to an `external hidden` function-name global). | ShareX Blood macos-x64 | `470283ef` | Not reported |
+| 31 | `pkg/ui/desktop/win/desktop_win.c` | External `ui.desktop` Windows x86_64 builds failed because `<wchar.h>` pulls in Clang `intrin.h` `__asm__`, rejected under `-fno-gnu-inline-asm`. | ShareX Blood windows-x64 CI | `37c5a3e9` | Open: [anomalyco/blood#214](https://github.com/anomalyco/blood/issues/214) |
 
 ## Details
 
