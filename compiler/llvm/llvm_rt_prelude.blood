@@ -221,6 +221,8 @@ pub struct RtTrapOptions {
     /// Report every trap at `@.rt_site` without turning the `site` word into a pointer (a native
     /// comptime library, whose sites are folded VM integers).
     ignore_site: bool
+    /// FORK PATCH: #30: emit `{ ptr, i32 }` for `@.rt_site` on Mach-O x86_64.
+    direct_site_ptr: bool = false
 }
 
 /// `@__blood_rt_trap(i8 kind, i64 site)`: one arm per trap kind, in `TrapKind::ALL` order.
@@ -248,7 +250,12 @@ pub fn push_rt_trap(mut out: str, link: str, opts: RtTrapOptions) {
     }
     let fatal_ir: str = if opts.library { "  %is_fatal = icmp slt i8 %kind, 0\n" } else { "" }
     push_cstr_global(mut out, "@.rt_site_name", "<std.rt>")
-    out.push("@.rt_site = private unnamed_addr constant { i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr @.rt_site_name to i64), i64 ptrtoint (ptr @.rt_site to i64)) to i32), i32 0 }, align 4\n")
+    // FORK PATCH: #30: direct pointer record on Mach-O x86_64.
+    if opts.direct_site_ptr {
+        out.push("@.rt_site = private unnamed_addr constant { ptr, i32 } { ptr @.rt_site_name, i32 0 }, align 8\n")
+    } else {
+        out.push("@.rt_site = private unnamed_addr constant { i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr @.rt_site_name to i64), i64 ptrtoint (ptr @.rt_site to i64)) to i32), i32 0 }, align 4\n")
+    }
     let site_ir: str = if opts.ignore_site { "  %p = getelementptr inbounds i8, ptr @.rt_site, i64 0\n" } else {
         "  %is_null = icmp ule i64 %site, $RT_SITE_CHARGE_ONLY\n  %given = inttoptr i64 %site to ptr\n  %p = select i1 %is_null, ptr @.rt_site, ptr %given\n"
     }
@@ -661,12 +668,25 @@ pub fn push_among_handler_for(mut out: str, link: str, library: bool, pal: u64, 
     push_weak_default_stubs(mut out, mode, target, link)
     let lj = push_trap_handler_head(mut out, link, link, "@__blood_trap_overflow_among(ptr %sites, i32 %n)", mode, target)
     out.push("%s0 = load ptr, ptr %sites, align $pal\n")
-    push_site_decode_ir(mut out, "a0", "%s0")
+    push_site_decode_ir(mut out, "a0", "%s0", target)
+    // FORK PATCH: #30: decode `{ ptr, i32[, ptr] }` records on Mach-O x86_64.
+    let direct_site = site_uses_direct_ptr(target)
+    let site_pair_ty: str = if direct_site { "{ ptr, i32 }" } else { "{ i32, i32 }" }
+    let jloc_ir: str = if direct_site {
+        "%jlp = getelementptr inbounds { ptr, i32, ptr }, ptr %js, i64 0, i32 2\n%jls = load volatile ptr, ptr %jlp, align 8"
+    } else {
+        "%jlp = getelementptr inbounds { i32, i32, i32 }, ptr %js, i64 0, i32 2\n%jlo = load volatile i32, ptr %jlp, align 4\n%jls = getelementptr i8, ptr %js, i32 %jlo"
+    }
+    let ploc_ir: str = if direct_site {
+        "%plp = getelementptr inbounds { ptr, i32, ptr }, ptr %s, i64 0, i32 2\n%pls = load volatile ptr, ptr %plp, align 8"
+    } else {
+        "%plp = getelementptr inbounds { i32, i32, i32 }, ptr %s, i64 0, i32 2\n%plo = load volatile i32, ptr %plp, align 4\n%pls = getelementptr i8, ptr %s, i32 %plo"
+    }
     if mode is TrapBodyMode.Library {
         let szt: str = if pal == 4 { "i32" } else { "i64" }
         let jleft_ir: str = if pal == 4 { "%jleft = sub i32 ${EXPORT_ERR_BYTES}, %jpos" } else { "%jleft = sub i64 ${EXPORT_ERR_BYTES}, %jposx" }
         let jtl_ir: str = if pal == 4 { "%jtl = sub i32 ${EXPORT_ERR_BYTES}, %jend" } else { "%jtl = sub i64 ${EXPORT_ERR_BYTES}, %jendx" }
-        let body = "br i1 %is_loc_a0, label %j0_loc, label %j0_exp\nj0_loc:\n%m0_l = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.trap_among_loc_exp, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, ptr %loc_ptr_a0)\nbr label %j0_done\nj0_exp:\n%m0_e = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.trap_among_exp, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, i32 %expr_id_a0)\nbr label %j0_done\nj0_done:\n%m0 = phi i32 [ %m0_l, %j0_loc ], [ %m0_e, %j0_exp ]\nbr label %jhead\njhead:\n%ji = phi i32 [ 1, %j0_done ], [ %ji1, %jb_done ]\n%jat = phi i32 [ %m0, %j0_done ], [ %jat1, %jb_done ]\n%jdone = icmp uge i32 %ji, %n\nbr i1 %jdone, label %jtail, label %jbody\njbody:\n%jix = zext i32 %ji to i64\n%jsp = getelementptr inbounds ptr, ptr %sites, i64 %jix\n%js = load ptr, ptr %jsp, align $pal\n%jep = getelementptr inbounds { i32, i32 }, ptr %js, i64 0, i32 1\n%je = load volatile i32, ptr %jep, align 4\n%jlow = icmp ult i32 %jat, ${EXPORT_ERR_JOIN_CAP}\n%jpos = select i1 %jlow, i32 %jat, i32 ${EXPORT_ERR_JOIN_CAP}\n%jposx = zext i32 %jpos to i64\n%jdst = getelementptr inbounds i8, ptr %err, i64 %jposx\n$jleft_ir\n%je_loc = icmp eq i32 %je, $SITE_LOCATED_EXPR\nbr i1 %je_loc, label %jb_loc, label %jb_exp\njb_loc:\n%jlp = getelementptr inbounds { i32, i32, i32 }, ptr %js, i64 0, i32 2\n%jlo = load volatile i32, ptr %jlp, align 4\n%jls = getelementptr i8, ptr %js, i32 %jlo\n%jw_l = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jdst, $szt %jleft, ptr nonnull @.trap_among_loc_or, ptr %jls)\nbr label %jb_done\njb_exp:\n%jw_e = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jdst, $szt %jleft, ptr nonnull @.trap_among_or, i32 %je)\nbr label %jb_done\njb_done:\n%jw = phi i32 [ %jw_l, %jb_loc ], [ %jw_e, %jb_exp ]\n%jat1 = add i32 %jpos, %jw\n%ji1 = add i32 %ji, 1\nbr label %jhead\njtail:\n%jlast = icmp ult i32 %jat, ${EXPORT_ERR_JOIN_CAP}\n%jend = select i1 %jlast, i32 %jat, i32 ${EXPORT_ERR_JOIN_CAP}\n%jendx = zext i32 %jend to i64\n%jtp = getelementptr inbounds i8, ptr %err, i64 %jendx\n$jtl_ir\n%jt = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jtp, $szt %jtl, ptr nonnull @.trap_among_tail)\n"
+        let body = "br i1 %is_loc_a0, label %j0_loc, label %j0_exp\nj0_loc:\n%m0_l = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.trap_among_loc_exp, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, ptr %loc_ptr_a0)\nbr label %j0_done\nj0_exp:\n%m0_e = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.trap_among_exp, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, i32 %expr_id_a0)\nbr label %j0_done\nj0_done:\n%m0 = phi i32 [ %m0_l, %j0_loc ], [ %m0_e, %j0_exp ]\nbr label %jhead\njhead:\n%ji = phi i32 [ 1, %j0_done ], [ %ji1, %jb_done ]\n%jat = phi i32 [ %m0, %j0_done ], [ %jat1, %jb_done ]\n%jdone = icmp uge i32 %ji, %n\nbr i1 %jdone, label %jtail, label %jbody\njbody:\n%jix = zext i32 %ji to i64\n%jsp = getelementptr inbounds ptr, ptr %sites, i64 %jix\n%js = load ptr, ptr %jsp, align $pal\n%jep = getelementptr inbounds $site_pair_ty, ptr %js, i64 0, i32 1\n%je = load volatile i32, ptr %jep, align 4\n%jlow = icmp ult i32 %jat, ${EXPORT_ERR_JOIN_CAP}\n%jpos = select i1 %jlow, i32 %jat, i32 ${EXPORT_ERR_JOIN_CAP}\n%jposx = zext i32 %jpos to i64\n%jdst = getelementptr inbounds i8, ptr %err, i64 %jposx\n$jleft_ir\n%je_loc = icmp eq i32 %je, $SITE_LOCATED_EXPR\nbr i1 %je_loc, label %jb_loc, label %jb_exp\njb_loc:\n$jloc_ir\n%jw_l = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jdst, $szt %jleft, ptr nonnull @.trap_among_loc_or, ptr %jls)\nbr label %jb_done\njb_exp:\n%jw_e = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jdst, $szt %jleft, ptr nonnull @.trap_among_or, i32 %je)\nbr label %jb_done\njb_done:\n%jw = phi i32 [ %jw_l, %jb_loc ], [ %jw_e, %jb_exp ]\n%jat1 = add i32 %jpos, %jw\n%ji1 = add i32 %ji, 1\nbr label %jhead\njtail:\n%jlast = icmp ult i32 %jat, ${EXPORT_ERR_JOIN_CAP}\n%jend = select i1 %jlast, i32 %jat, i32 ${EXPORT_ERR_JOIN_CAP}\n%jendx = zext i32 %jend to i64\n%jtp = getelementptr inbounds i8, ptr %err, i64 %jendx\n$jtl_ir\n%jt = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %jtp, $szt %jtl, ptr nonnull @.trap_among_tail)\n"
         push_trap_catch_ir(mut out, TrapCatchSpec { guard: TrapCatchGuard.Always, jpa_indent: "", tcp_reg: "%tcpa", code: "$d", longjmp: lj, body })
     }
     let first = if mode is TrapBodyMode.Library { "die_done" } else { "entry_done" }
@@ -674,7 +694,7 @@ pub fn push_among_handler_for(mut out: str, link: str, library: bool, pal: u64, 
     push_err_fmt_ir(mut out, target, "0l", "%w0_l", "ptr nonnull @.trap_among_loc_head, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, ptr %loc_ptr_a0")
     out.push("br label %$first\np0_exp:\n")
     push_err_fmt_ir(mut out, target, "0e", "%w0_e", "ptr nonnull @.trap_among_head, ptr nonnull @.trap_str_$d, i32 %fn_len_a0, ptr %fn_name_a0, i32 %expr_id_a0")
-    out.push("br label %$first\n$first:\nbr label %head\nhead:\n%i = phi i32 [ 1, %$first ], [ %i1, %body_done ]\n%done = icmp uge i32 %i, %n\nbr i1 %done, label %tail, label %body\nbody:\n%ix = zext i32 %i to i64\n%sp = getelementptr inbounds ptr, ptr %sites, i64 %ix\n%s = load ptr, ptr %sp, align $pal\n%ep = getelementptr inbounds { i32, i32 }, ptr %s, i64 0, i32 1\n%e = load volatile i32, ptr %ep, align 4\n%e_loc = icmp eq i32 %e, $SITE_LOCATED_EXPR\nbr i1 %e_loc, label %pb_loc, label %pb_exp\npb_loc:\n%plp = getelementptr inbounds { i32, i32, i32 }, ptr %s, i64 0, i32 2\n%plo = load volatile i32, ptr %plp, align 4\n%pls = getelementptr i8, ptr %s, i32 %plo\n")
+    out.push("br label %$first\n$first:\nbr label %head\nhead:\n%i = phi i32 [ 1, %$first ], [ %i1, %body_done ]\n%done = icmp uge i32 %i, %n\nbr i1 %done, label %tail, label %body\nbody:\n%ix = zext i32 %i to i64\n%sp = getelementptr inbounds ptr, ptr %sites, i64 %ix\n%s = load ptr, ptr %sp, align $pal\n%ep = getelementptr inbounds $site_pair_ty, ptr %s, i64 0, i32 1\n%e = load volatile i32, ptr %ep, align 4\n%e_loc = icmp eq i32 %e, $SITE_LOCATED_EXPR\nbr i1 %e_loc, label %pb_loc, label %pb_exp\npb_loc:\n$ploc_ir\n")
     push_err_fmt_ir(mut out, target, "bl", "%w_l", "ptr nonnull @.trap_among_loc_or, ptr %pls")
     out.push("br label %body_done\npb_exp:\n")
     push_err_fmt_ir(mut out, target, "be", "%w_e", "ptr nonnull @.trap_among_or, i32 %e")
@@ -716,7 +736,7 @@ priv fn push_trap_body(mut out: str, link: str, mode: TrapBodyMode, target: Llvm
     }
     let loc_args = "${msg_ir}, i32 %fn_len_${t}, ptr %fn_name_${t}, ptr %loc_ptr_${t}${extra_args}"
     let exp_args = "${msg_ir}, i32 %fn_len_${t}, ptr %fn_name_${t}, i32 %expr_id_${t}${extra_args}"
-    push_site_decode_ir(mut out, t, "%site")
+    push_site_decode_ir(mut out, t, "%site", target)
     if mode is TrapBodyMode.Library {
         let szt: str = if target_ptr_width(target) is PtrWidth.B32 { "i32" } else { "i64" }
         let body = "br i1 %is_loc_${t}, label %jloc, label %jexp\njloc:\n%ml = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.exp_trap_${fmt_mid}loc_fmt, ${loc_args})\nbr label %jfin\njexp:\n%me = call i32 (ptr, $szt, ptr, ...) @snprintf(ptr %err, $szt ${EXPORT_ERR_BYTES}, ptr nonnull @.exp_trap_${fmt_mid}fmt, ${exp_args})\nbr label %jfin\njfin:\n"
@@ -774,10 +794,11 @@ pub fn push_bounds_trap_handler_for(mut out: str, link: str, library: bool, targ
     push_trap_body(mut out, link, mode, target, TrapBodyKind.Bounds { code: trap_code_1based(BirTrapKind.BoundsCheck) })
 }
 
-pub fn push_fail_report(mut out: str, link: str, pal: u64) {
+// FORK PATCH: #30: forward target to push_site_decode_ir for Mach-O x86_64.
+pub fn push_fail_report(mut out: str, link: str, pal: u64, target: LlvmTarget = LlvmTarget.X86_64Linux) {
     out.push("define ${link}void @__blood_fail_report() cold noreturn noinline #0 {\nentry:\n%nl = call i32 (ptr, ...) @printf(ptr nonnull @.str_nl)\n${FAIL_TRACE_GEPS}%len = load i32, ptr %lenp, align 4\nbr label %head\nhead:\n%i = phi i32 [ 0, %entry ], [ %i1, %f_next ]\n%done = icmp uge i32 %i, %len\nbr i1 %done, label %tail, label %body\nbody:\n%ix = zext i32 %i to i64\n%ep = getelementptr inbounds {ptr,i1}, ptr %sites, i64 %ix\n%e = load {ptr,i1}, ptr %ep, align $pal\n%is_raise = extractvalue {ptr,i1} %e, 1\n%step = select i1 %is_raise, ptr @.fail_raise, ptr @.fail_propagate\n%site = extractvalue {ptr,i1} %e, 0\n")
-    push_site_decode_ir(mut out, "fr", "%site")
+    push_site_decode_ir(mut out, "fr", "%site", target)
     out.push("br i1 %is_loc_fr, label %f_loc, label %f_exp\nf_loc:\n%wl = call i32 (ptr, ...) @printf(ptr nonnull @.fail_site_loc_fmt, ptr %step, i32 %fn_len_fr, ptr %fn_name_fr, ptr %loc_ptr_fr)\nbr label %f_next\nf_exp:\n%we = call i32 (ptr, ...) @printf(ptr nonnull @.fail_site_fmt, ptr %step, i32 %fn_len_fr, ptr %fn_name_fr, i32 %expr_id_fr)\nbr label %f_next\nf_next:\n%i1 = add i32 %i, 1\nbr label %head\ntail:\n%dropped = load i64, ptr %dropp, align 8\n%any = icmp ne i64 %dropped, 0\nbr i1 %any, label %say_dropped, label %supp_head\nsay_dropped:\n%wd = call i32 (ptr, ...) @printf(ptr nonnull @.fail_dropped_fmt, i64 %dropped)\nbr label %supp_head\nsupp_head:\n%ns = load i32, ptr %nsp, align 4\nbr label %supp_loop\nsupp_loop:\n%j = phi i32 [ 0, %supp_head ], [ %j1, %sf_next ]\n%supp_done = icmp uge i32 %j, %ns\nbr i1 %supp_done, label %supp_tail, label %supp_body\nsupp_body:\n%sjx = zext i32 %j to i64\n%sjp = getelementptr inbounds {ptr,i1}, ptr %supp, i64 %sjx\n%se = load {ptr,i1}, ptr %sjp, align $pal\n%ssite = extractvalue {ptr,i1} %se, 0\n")
-    push_site_decode_ir(mut out, "fs", "%ssite")
+    push_site_decode_ir(mut out, "fs", "%ssite", target)
     out.push("br i1 %is_loc_fs, label %sf_loc, label %sf_exp\nsf_loc:\n%swl = call i32 (ptr, ...) @printf(ptr nonnull @.fail_suppressed_loc_fmt, i32 %fn_len_fs, ptr %fn_name_fs, ptr %loc_ptr_fs)\nbr label %sf_next\nsf_exp:\n%swe = call i32 (ptr, ...) @printf(ptr nonnull @.fail_suppressed_fmt, i32 %fn_len_fs, ptr %fn_name_fs, i32 %expr_id_fs)\nbr label %sf_next\nsf_next:\n%j1 = add i32 %j, 1\nbr label %supp_loop\nsupp_tail:\n%sd = load i64, ptr %sdp, align 8\n%sdany = icmp ne i64 %sd, 0\nbr i1 %sdany, label %say_supp_dropped, label %exit\nsay_supp_dropped:\n%wsd = call i32 (ptr, ...) @printf(ptr nonnull @.fail_suppressed_dropped_fmt, i64 %sd)\nbr label %exit\nexit:\n%fl = call i32 @fflush(ptr null)\ncall void @_exit(i32 1)\nunreachable\n}\n\n")
 }

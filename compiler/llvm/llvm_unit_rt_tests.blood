@@ -1226,3 +1226,38 @@ test "shared glue def hash and same-text compare match the rendered definition w
     assert !ir_glue_same_text(weak, diff_body) && ir_glue_text(weak) != ir_glue_text(diff_body)
 }
 
+// FORK PATCH: #30: Mach-O x86_64 forbids cross-TU symbol subtraction in constant data.
+test "x86_64-apple-darwin uses direct pointer trap-site records and decoder without symbol subtraction" {
+    assert site_uses_direct_ptr(LlvmTarget.X86_64MacOs)
+    assert !site_uses_direct_ptr(LlvmTarget.Aarch64MacOs)
+    assert !site_uses_direct_ptr(LlvmTarget.X86_64Linux)
+
+    let t = trap_table()
+    let s1 = intern_site(mut t, "@.fn_demo", Option<u32>.Some(42u32), LlvmTarget.X86_64MacOs)
+    let s2 = intern_located_site(mut t, "@.fn_demo", "demo.blood:12", LlvmTarget.X86_64MacOs)
+    let sa = intern_anon_site(mut t, LlvmTarget.X86_64MacOs)
+    let rows_text: str = ""
+    for r in t.sites { rows_text.push(r.text) }
+    assert s1.starts_with("@.site_") && s2.starts_with("@.lsite_") && sa == ANON_SITE_SYM
+    assert rows_text.contains("{ ptr, i32 } { ptr @.fn_demo, i32 42 }, align 8")
+    assert rows_text.contains("{ ptr, i32, ptr } { ptr @.fn_demo, i32 -2, ptr ")
+    assert rows_text.contains("$ANON_SITE_SYM = private unnamed_addr constant { ptr, i32 } { ptr $ANON_FN_SYM, i32 -1 }, align 8")
+    assert !rows_text.contains("sub (i64 ptrtoint")
+
+    let rt_ir: str = ""
+    push_rt_trap(mut rt_ir, "hidden ", RtTrapOptions { unchecked: false, library: false, ignore_site: false, direct_site_ptr: true })
+    assert rt_ir.contains("@.rt_site = private unnamed_addr constant { ptr, i32 } { ptr @.rt_site_name, i32 0 }, align 8")
+    assert !rt_ir.contains("sub (i64 ptrtoint")
+
+    let dec_ir: str = ""
+    push_site_decode_ir(mut dec_ir, "mx", "%site", LlvmTarget.X86_64MacOs)
+    assert dec_ir.contains("%fn_name_mx = load volatile ptr, ptr %site, align 8")
+    assert dec_ir.contains("getelementptr inbounds { ptr, i32 }, ptr %site, i64 0, i32 1")
+    assert dec_ir.contains("getelementptr inbounds { ptr, i32, ptr }, ptr %site, i64 0, i32 2")
+    assert dec_ir.contains("%locs_mx = load volatile ptr, ptr %locp_mx, align 8")
+
+    let arm_t = trap_table()
+    let _ = intern_site(mut arm_t, "@.fn_demo", Option<u32>.Some(42u32), LlvmTarget.Aarch64MacOs)
+    assert arm_t.sites[0].text.contains("sub (i64 ptrtoint")
+}
+
