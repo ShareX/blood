@@ -1,0 +1,29 @@
+/// FORK PATCH: #27: raise and focus a window, including one that is already visible.
+namespace ui
+
+/// Native extension for raising an open window.
+pub shareable extern service RaiseHost {
+    priv fn raise(handle: u64) -> u64 = "blood_ui_raise"
+}
+
+/// Shows (if hidden or minimized) and raises an already visible window to the front.
+/// Windows restores iconic windows and takes foreground; X11 sends `_NET_ACTIVE_WINDOW`
+/// and stacks above; Wayland uses `xdg_activation_v1` when the compositor offers it.
+@budget(max_heap_allocs: 0)
+pub fn raise_handle(handle: u64) -> bool needs { ui.RaiseHost } {
+    handle != 0u64 && ui.RaiseHost.raise(handle) != 0u64
+}
+
+/// Raises this window to the front, even if it is already visible.
+@budget(max_heap_allocs: 0)
+pub fn Window.raise(mut sh: ui.Window) -> bool needs { ui.RaiseHost } {
+    ui.raise_handle(sh.core.host_handle())
+}
+
+test "raise_handle returns false for a zero handle" {
+    provide { ui.RaiseHost } {
+        assert !ui.raise_handle(0u64)
+        let sh = ui.Window.headless(.Dark)
+        assert !sh.raise()
+    }
+}

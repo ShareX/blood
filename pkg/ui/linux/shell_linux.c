@@ -2312,11 +2312,34 @@ float blood_ui_ui_scale(uint64_t host) {
     return ui_scale_of(s);
 }
 
-// Capability-gated hooks (return 0 cleanly while their UI_CAP_* bits are unset on Linux).
-uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
-    (void)host; (void)id; (void)key_code; (void)mods; return 0u;
+// FORK PATCH: #27: raise an already-visible window (X11 _NET_ACTIVE_WINDOW / Wayland xdg-activation-v1).
+uint64_t blood_ui_raise(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS) return 0uLL;
+    if (s->kind == UI_SURFACE_XCB) return x11_raise(s);
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_raise(s);
+    return 0uLL;
 }
-uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) { (void)host; (void)id; return 0u; }
+
+// FORK PATCH: #29: true when `host` is a live X11 window.
+uint64_t blood_ui_is_x11_window(uint64_t host) {
+    BORROW_SHELL(s, host);
+    return (s && !s->dead && s->kind == UI_SURFACE_XCB) ? 1uLL : 0uLL;
+}
+
+// FORK PATCH: #29: X11 global hotkeys on s->xroot (returns 0 on Wayland and headless).
+uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_XCB || id == 0uLL || id > UINT32_MAX || key_code > UINT32_MAX) return 0uLL;
+    return x11_register_hotkey(s, (uint32_t)id, (uint32_t)key_code, (uint32_t)mods);
+}
+uint64_t blood_ui_unregister_hotkey(uint64_t host, uint64_t id) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || s->kind != UI_SURFACE_XCB || id > UINT32_MAX) return 0uLL;
+    // id == 0 probes whether this window supports X11 hotkeys (returns 2 so normal `== 1` stays false).
+    if (id == 0uLL) return 2uLL;
+    return x11_unregister_hotkey(s, (uint32_t)id);
+}
 uint64_t blood_ui_set_glass(uint64_t host, const GlassKnobs *knobs, uint64_t count) {
     (void)host; (void)knobs; (void)count; return 0u;
 }
@@ -2755,6 +2778,8 @@ float blood_ui_ui_scale(uint64_t host) {
     if (host != 0) errno = ENOSYS;
     return 1.0f;
 }
+uint64_t blood_ui_raise(uint64_t host) { (void)host; return 0uLL; }
+uint64_t blood_ui_is_x11_window(uint64_t host) { (void)host; return 0uLL; }
 uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
     (void)host; (void)id; (void)key_code; (void)mods; return 0u;
 }

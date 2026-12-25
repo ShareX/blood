@@ -93,6 +93,11 @@ uint64_t blood_ui_tray_poll(uint64_t handle, uint32_t *out, uint64_t out_cap) {
     (void)handle; (void)out; (void)out_cap; return 0;
 }
 void blood_ui_tray_close(uint64_t handle) { (void)handle; }
+// FORK PATCH: #27, #28, #29: stubs for platforms without Linux shell or Windows.
+#if !defined(__linux__)
+uint64_t blood_ui_raise(uint64_t host) { (void)host; return 0; }
+uint64_t blood_ui_is_x11_window(uint64_t host) { (void)host; return 0; }
+#endif
 uint64_t blood_ui_notify(
     const uint8_t *app, uint64_t app_len,
     const uint8_t *title, uint64_t title_len,
@@ -101,5 +106,13 @@ uint64_t blood_ui_notify(
     (void)app; (void)app_len; (void)title; (void)title_len; (void)body; (void)body_len;
     return 0;
 }
+uint64_t blood_ui_portal_shortcuts_open(void) { return 0; }
+uint64_t blood_ui_portal_shortcuts_bind(uint64_t handle, const uint8_t *encoded, uint64_t encoded_len) {
+    (void)handle; (void)encoded; (void)encoded_len; return 0;
+}
+uint64_t blood_ui_portal_shortcuts_poll(uint64_t handle, uint8_t *out_id, uint64_t out_cap) {
+    (void)handle; (void)out_id; (void)out_cap; return 0;
+}
+void blood_ui_portal_shortcuts_close(uint64_t handle) { (void)handle; }
 #endif
 #endif

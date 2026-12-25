@@ -1204,6 +1204,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, xdg_wm_base_interface.name) == 0 && !s->xdg_base) {
         s->xdg_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2u ? ver : 2u);
         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
+    } else if (strcmp(iface, xdg_activation_v1_interface.name) == 0 && !s->xdg_act) {
+        s->xdg_act = wl_registry_bind(reg, name, &xdg_activation_v1_interface, 1); // FORK PATCH: #27
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
@@ -1388,6 +1390,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
         s->xdg_out_mgr = NULL;
     }
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
+    if (s->xdg_act) { xdg_activation_v1_destroy(s->xdg_act); s->xdg_act = NULL; } // FORK PATCH: #27
     if (s->xdg_base) { xdg_wm_base_destroy(s->xdg_base); s->xdg_base = NULL; }
     if (s->wl_comp) { wl_compositor_destroy(s->wl_comp); s->wl_comp = NULL; }
     s->wl_comp_ver = 0u;
@@ -1631,6 +1634,49 @@ fail:
     destroy_toplevel(s);
     if (!s->dead && s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
     return 0;
+}
+
+// FORK PATCH: #27: raise an already-mapped Wayland surface via xdg-activation-v1.
+typedef struct {
+    char token[256];
+    bool done;
+} WlActToken;
+
+static void act_token_done(void *d, struct xdg_activation_token_v1 *tok, const char *token) {
+    (void)tok;
+    WlActToken *at = (WlActToken *)d;
+    if (token) snprintf(at->token, sizeof(at->token), "%s", token);
+    at->done = true;
+}
+static const struct xdg_activation_token_v1_listener act_token_l = { .done = act_token_done };
+
+UI_LINUX_INTERNAL uint64_t wayland_raise(LinuxShell *s) {
+    if (!s || s->dead || !s->wl_dpy || !s->wl_surf) return 0uLL;
+    bool was_hidden = !ui_shell_core_is_visible(&s->core);
+    if (was_hidden) {
+        ui_shell_core_set_visible(&s->core, true);
+        if (!wayland_set_visible(s)) return 0uLL;
+    }
+    if (!s->xdg_act) return was_hidden ? 1uLL : 0uLL;
+    struct xdg_activation_token_v1 *tok = xdg_activation_v1_get_activation_token(s->xdg_act);
+    if (!tok) return was_hidden ? 1uLL : 0uLL;
+    WlActToken st = { 0 };
+    xdg_activation_token_v1_add_listener(tok, &act_token_l, &st);
+    WaylandRegistry *reg = wayland_registry(s);
+    if (reg && reg->app_id[0]) xdg_activation_token_v1_set_app_id(tok, reg->app_id);
+    if (s->wl_seat && s->ptr_serial) xdg_activation_token_v1_set_serial(tok, s->ptr_serial, s->wl_seat);
+    xdg_activation_token_v1_set_surface(tok, s->wl_surf);
+    xdg_activation_token_v1_commit(tok);
+    for (int i = 0; i < 10 && !st.done; i++) {
+        if (wl_display_roundtrip(s->wl_dpy) < 0 || s->dead) break;
+    }
+    xdg_activation_token_v1_destroy(tok);
+    if (st.done && st.token[0] != '\0') {
+        xdg_activation_v1_activate(s->xdg_act, st.token, s->wl_surf);
+        if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+        return 1uLL;
+    }
+    return was_hidden ? 1uLL : 0uLL;
 }
 
 // FORK PATCH: #13: live origin read/write and size commit for Wayland layer-shell panels.

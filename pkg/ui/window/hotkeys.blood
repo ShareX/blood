@@ -1,0 +1,116 @@
+/// FORK PATCH: #29: global hotkeys outside Hyprland (Wayland org.freedesktop.portal.GlobalShortcuts and X11 root key grabs).
+namespace ui
+
+/// One shortcut entry passed to `PortalShortcuts.bind`.
+pub struct PortalShortcut {
+    /// Stable identifier returned by `PortalShortcuts.poll` when activated.
+    pub id: str
+    /// Human-readable description shown in the desktop's shortcut dialog.
+    pub description: str
+    /// XDG preferred trigger string (e.g. `"CTRL+Print"`, `"CTRL+SHIFT+a"`, `"ALT+F1"`).
+    pub preferred_trigger: str
+}
+
+/// Native extension for `org.freedesktop.portal.GlobalShortcuts` (Linux Wayland desktops such as GNOME and KDE)
+/// and X11 hotkey capability probing.
+pub shareable extern service GlobalShortcutsHost {
+    priv fn open() -> u64 = "blood_ui_portal_shortcuts_open"
+    priv fn bind(handle: u64, encoded: [u8]) -> u64 = "blood_ui_portal_shortcuts_bind"
+    priv fn poll(handle: u64, mut out_id: [u8]) -> u64 = "blood_ui_portal_shortcuts_poll"
+    priv fn close(handle: u64) = "blood_ui_portal_shortcuts_close"
+    priv fn is_x11_window(handle: u64) -> u64 = "blood_ui_is_x11_window"
+}
+
+/// Active `org.freedesktop.portal.GlobalShortcuts` session handle.
+@derive(Copy)
+pub struct PortalShortcuts {
+    priv handle: u64
+}
+
+priv fn push_clean(mut out: std.bytes.Bytes, s: str) {
+    let bs: [u8] = s
+    let i: u64 = 0u64
+    while i < bs.len {
+        let b = bs[i]
+        if b != 0u8 && b != '\t' && b != '\r' && b != '\n' {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+}
+
+/// Encodes portal shortcuts as `<id>\t<preferred_trigger>\t<description>\n`.
+priv fn encode_portal_shortcuts(items: [ui.PortalShortcut]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < items.len {
+        let it = items[i]
+        if !it.id.is_empty() {
+            push_clean(mut out, it.id)
+            out.push_byte('\t')
+            push_clean(mut out, it.preferred_trigger)
+            out.push_byte('\t')
+            push_clean(mut out, it.description)
+            out.push_byte('\n')
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Opens a `org.freedesktop.portal.GlobalShortcuts` session over D-Bus. Returns `.None` when unavailable.
+pub fn PortalShortcuts.open() -> Option<ui.PortalShortcuts> needs { ui.GlobalShortcutsHost } {
+    let h = ui.GlobalShortcutsHost.open()
+    if h == 0u64 { .None } else { .Some(ui.PortalShortcuts { handle: h }) }
+}
+
+/// Whether this portal session is active.
+@budget(max_heap_allocs: 0)
+pub fn PortalShortcuts.is_open(p: ui.PortalShortcuts) -> bool { p.handle != 0u64 }
+
+/// Binds the given shortcuts with the desktop portal. Returns `true` when accepted.
+pub fn PortalShortcuts.bind(p: ui.PortalShortcuts, items: [ui.PortalShortcut]) -> bool needs { ui.GlobalShortcutsHost } {
+    if p.handle == 0u64 { return false }
+    let encoded = encode_portal_shortcuts(items)
+    ui.GlobalShortcutsHost.bind(p.handle, encoded.view_of()) != 0u64
+}
+
+/// Pops the oldest activated shortcut id without blocking.
+pub fn PortalShortcuts.poll(p: ui.PortalShortcuts) -> Option<str> needs { ui.GlobalShortcutsHost } {
+    if p.handle == 0u64 { return .None }
+    let buf: [u8; 128] = [0u8; 128]
+    let n = ui.GlobalShortcutsHost.poll(p.handle, mut buf)
+    if n == 0u64 { return .None }
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n && i < buf.len {
+        out.push(buf[i])
+        i += 1u64
+    }
+    try { .Some(std.text.from_utf8(out)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Closes the portal session and releases its D-Bus connection. Idempotent.
+pub fn PortalShortcuts.close(mut p: ui.PortalShortcuts) needs { ui.GlobalShortcutsHost } {
+    if p.handle != 0u64 {
+        ui.GlobalShortcutsHost.close(p.handle)
+        p.handle = 0u64
+    }
+}
+
+/// True when `handle` is an open Linux X11 window (supporting `Window.register_hotkey` via X11 key grabs).
+@budget(max_heap_allocs: 0)
+pub fn is_x11_window(handle: u64) -> bool needs { ui.GlobalShortcutsHost } {
+    handle != 0u64 && ui.GlobalShortcutsHost.is_x11_window(handle) != 0u64
+}
+
+test "encode_portal_shortcuts encodes fields and drops empty ids and control bytes" {
+    let items: Vec<ui.PortalShortcut> = [
+        ui.PortalShortcut { id: "h1", description: "Capture\tRegion\n", preferred_trigger: "CTRL+Print" },
+        ui.PortalShortcut { id: "", description: "Ignored", preferred_trigger: "ALT+A" },
+        ui.PortalShortcut { id: "h2", description: "Full Screen", preferred_trigger: "Print" },
+    ]
+    let enc = encode_portal_shortcuts(items.view_of())
+    let text = try { enc.to_str()? } catch { std.Malformed { .. } => "invalid-utf8" }
+    assert text == "h1\tCTRL+Print\tCaptureRegion\nh2\tPrint\tFull Screen\n"
+}

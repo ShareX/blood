@@ -1708,6 +1708,16 @@ test "Windows tray wires Shell_NotifyIconW, popup menu, and taskbar recovery" {
     }
 }
 
+// FORK PATCH: #27
+test "Windows shell raises visible windows" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        assert sh.contains("blood_ui_raise(")
+        assert sh.contains("IsIconic(s->hwnd)")
+        assert sh.contains("SW_RESTORE")
+    }
+}
+
 // FORK PATCH: #28
 test "Windows notifications reuse live tray or persistent hidden icon" {
     provide { std.sys.FsSys, std.sys.SystemFs } {
@@ -1719,5 +1729,13 @@ test "Windows notifications reuse live tray or persistent hidden icon" {
         assert tr.contains("g_notif_added")
         assert tr.contains("wtray_cleanup_standalone_notify")
         assert dk.contains("Shell_NotifyIconW(g_notif_active ? NIM_MODIFY : NIM_ADD")
+    }
+}
+
+// FORK PATCH: #29
+test "Windows shell exposes blood_ui_is_x11_window stub" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        assert sh.contains("blood_ui_is_x11_window(")
     }
 }
