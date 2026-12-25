@@ -37,6 +37,11 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 22 | `pkg/ui/step.blood` | Typing in a text field set off the window's shortcuts: Space, letters, Backspace and arrows never reached the field when a `View.key` used them. | ShareX Blood video-editor | `a2ffb0c5` | Open: [anomalyco/blood#4801](https://github.com/anomalyco/blood/issues/4801) |
 | 23 | `pkg/ui/win/{screen_win.c,shell_win.c}`, `pkg/ui/window/shell.blood`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood` | Windows had no screen reading (`blood_ui_screen_*`), no picking cover (`Window.open_cover`), and dropped right/middle mouse buttons. | ShareX Blood capture (SHAREX-NB1) | `cd9c6ae4` | Not reported |
 | 24 | `pkg/ui/win/{screen_win.c,shell_win.c}`, `pkg/ui/window/screen.blood`, `pkg/ui/linux/{screen_linux.c,wayland_stubs.c}` | A Windows program could not ask which window is in front, held only 16 global hotkeys, and a cover opened by a hotkey did not get the keyboard, so Esc did not close it. | ShareX Blood capture (SHAREX-NB1) | `cd9c6ae4` | Not reported |
+| 25 | `pkg/ui/window/screen.blood`, `pkg/ui/linux/{screen_linux.c,wayland_stubs.c}`, `pkg/ui/win/screen_win.c`, `pkg/ui/package.blood` | `ui.read_screen()` had no option to include the mouse pointer, and X11 screen reads never painted the cursor. | ShareX Blood capture | `89d0c066` | Not reported |
+| 26 | `pkg/ui/window/tray.blood`, `pkg/ui/linux/{tray_linux.c,wayland_stubs.c}`, `pkg/ui/win/tray_win.c`, `pkg/ui/package.blood` | Blood had no system tray icon or tray popup menu on Linux or Windows. | ShareX Blood sharex | `a9848e9c` | Not reported |
+| 27 | `pkg/ui/window/raise.blood`, `pkg/ui/linux/{shell_linux.h,shell_linux.c,wayland_linux.c,x11_linux.c,protocols_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c` | Showing a window that was already visible (or minimized) was a no-op and could not raise it to the front. | ShareX Blood sharex | `5e62df49` | Not reported |
+| 28 | `pkg/ui/window/notify.blood`, `pkg/ui/linux/{tray_linux.c,wayland_stubs.c}`, `pkg/ui/win/tray_win.c`, `pkg/ui/desktop/win/desktop_win.c` | Windows had no desktop notifications (`blood_ui_desktop_notify` returned Unsupported) and Linux notifications needed a subprocess. | ShareX Blood sharex | `a9848e9c` | Not reported |
+| 29 | `pkg/ui/window/{hotkeys.blood,shell.blood}`, `pkg/ui/linux/{global_shortcuts_linux.c,x11_linux.c,shell_linux.h,shell_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c`, `pkg/ui/package.blood` | Linux had no global hotkeys outside Hyprland: no X11 root key grabs and no `org.freedesktop.portal.GlobalShortcuts` client. | ShareX Blood sharex | `5e62df49` | Not reported |
 
 ## Details
 
@@ -195,6 +200,45 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     of `read_screen` (`GetForegroundWindow`, `DWMWA_EXTENDED_FRAME_BOUNDS`). `None` on other systems. A Windows
     shell window holds 64 global hotkeys instead of 16. A pressed hotkey lets the program it starts take the
     keyboard, and a cover window takes it even when Windows refuses the first call, so Esc closes it. Test: `pkg/ui/win_shell_tests.blood`.
+
+25. `ui.read_screen(pointer: bool = false) -> ui.ScreenRead needs { ui.ScreenHost }` adds an optional `pointer`
+    parameter backed by `blood_ui_screen_read_pointer` (default `false` keeps all existing `ui.read_screen()`
+    callers unchanged). Wayland sets `overlay_cursor = 1` in `zwlr_screencopy_manager_v1_capture_output`; X11
+    queries `xcb_xfixes_get_cursor_image` (optional `xcb-xfixes`) and alpha-blends the premultiplied ARGB32
+    cursor onto each captured display; Windows sets `g_pointer` so `paint_cursor_on_dc` draws the cursor via
+    `GetCursorInfo` + `DrawIconEx`. Tests: `read_screen pointer option compiles and X11 cursor blending handles
+    alpha and clipping` in `pkg/ui/linux_shell_tests.blood`, plus `pkg/ui/win_shell_tests.blood`.
+
+26. `ui.Tray` (`pkg/ui/window/tray.blood`) exposes `Tray.open`, `set_tooltip`, `set_menu`, `poll` (`Activate` /
+    `Menu { id }`), and `close` over `ui.TrayHost`. Linux (`pkg/ui/linux/tray_linux.c`) implements
+    `org.kde.StatusNotifierItem` (`/StatusNotifierItem`, big-endian ARGB32 `IconPixmap`, `ToolTip`, `Activate`,
+    watcher re-registration) and `com.canonical.dbusmenu` (`/MenuBar`, `GetLayout`, `GetGroupProperties`,
+    `Event`, `EventGroup`, `LayoutUpdated`) on a private D-Bus session thread. Windows (`pkg/ui/win/tray_win.c`)
+    implements `Shell_NotifyIconW` (`NOTIFYICON_VERSION_4`) with `TrackPopupMenuEx`, custom RGBA-to-HICON or
+    exe icon resource 1 fallback, and `TaskbarCreated` recovery. Tests: `encode_tray_menu` in `tray.blood`,
+    live private `dbus-run-session` test in `pkg/ui/linux_shell_tests.blood`, and `pkg/ui/win_shell_tests.blood`.
+
+27. `Window.raise` and `ui.raise_handle` (`pkg/ui/window/raise.blood`, `ui.RaiseHost` -> `blood_ui_raise`) raise
+    and focus a window even when it is already visible or minimized. Windows restores iconic windows (`SW_RESTORE`)
+    and calls `take_foreground`; X11 raises with `XCB_STACK_MODE_ABOVE` and sends `_NET_ACTIVE_WINDOW`; Wayland
+    binds `xdg-activation-v1` (generated into `pkg/ui/linux/third_party/xdg-activation-v1-{client-protocol.h,protocol.c}`)
+    and requests + activates a token on `s->wl_surf`. Tests: `pkg/ui/window/raise.blood`, `pkg/ui/linux_shell_tests.blood`,
+    and `pkg/ui/win_shell_tests.blood`.
+
+28. `ui.notify_desktop` (`pkg/ui/window/notify.blood`, `ui.NotifyHost` -> `blood_ui_notify`) and
+    `pkg/ui/desktop/win/desktop_win.c` (`blood_ui_desktop_notify` / `dismiss_notification` / `poll_notification_click`)
+    deliver native Windows 10/11 toast notifications via `Shell_NotifyIconW` (`NIF_INFO`, reusing the live tray icon
+    when open so no duplicate tray icon appears) and Linux D-Bus `org.freedesktop.Notifications.Notify` without
+    spawning a subprocess. Tests: `pkg/ui/window/notify.blood`, `pkg/ui/linux_shell_tests.blood`, and
+    `pkg/ui/win_shell_tests.blood`.
+
+29. Global hotkeys on Linux outside Hyprland: (a) X11 root-window `xcb_grab_key_checked` across CapsLock/NumLock
+    combinations in `pkg/ui/linux/x11_linux.c` (rejecting conflicts via `XCB_ACCESS`, delivering `UI_EV_HOTKEY`,
+    and enabling `CAP_HOTKEYS` per live X11 window in `pkg/ui/window/shell.blood`); (b) Wayland desktop portal
+    `org.freedesktop.portal.GlobalShortcuts` client (`ui.PortalShortcuts` in `pkg/ui/window/hotkeys.blood` backed
+    by `pkg/ui/linux/global_shortcuts_linux.c` implementing `CreateSession`, `BindShortcuts`, `Activated` signal
+    queue, and `Session.Close`). Tests: `pkg/ui/window/hotkeys.blood` and live mock portal D-Bus test in
+    `pkg/ui/linux_shell_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
