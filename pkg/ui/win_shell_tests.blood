@@ -1739,3 +1739,16 @@ test "Windows shell exposes blood_ui_is_x11_window stub" {
         assert sh.contains("blood_ui_is_x11_window(")
     }
 }
+
+// FORK PATCH: #33
+test "Windows PNG clipboard also publishes CF_DIBV5 and CF_DIB" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let dk: str = std.sys.Fs.read_text("pkg/ui/desktop/win/desktop_win.c")?
+        assert dk.contains("desktop_png_to_dib_hglobals(")
+        assert dk.contains("desktop_clipboard_write_png_multi(")
+        assert dk.contains("SetClipboardData(CF_DIBV5")
+        assert dk.contains("SetClipboardData(CF_DIB")
+        assert dk.contains("LoadLibraryW(L\"gdiplus.dll\")")
+        assert !dk.contains("#include <wchar.h>")
+    }
+}
