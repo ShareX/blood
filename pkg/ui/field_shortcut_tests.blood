@@ -1,0 +1,88 @@
+// FORK PATCH: #22: focused editable single-line field takes typing/editing keys before window shortcuts.
+namespace ui.field_shortcut_tests
+
+enum KeyMsg { Name { value: str }, Space, Split, All, Copy, Paste, Escape, Erase, Cover }
+
+struct KeyApp { name: str = "ab", heard: Vec<str> = [], cover: bool = false }
+
+priv fn draw(s: KeyApp, mut v: ui.View<KeyMsg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Space, ui.Mods {}, .Space)
+    v.key(.Char { ch: 's' }, ui.Mods {}, .Split)
+    v.key(.Backspace, ui.Mods {}, .Erase)
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Char { ch: 'a' }, ctrl, .All)
+    v.key(.Char { ch: 'c' }, ctrl, .Copy)
+    v.key(.Char { ch: 'v' }, ctrl, .Paste)
+    v.stack("root", ui.Box.fill(), |mut v| {
+        v.col("form", ui.Box { gap: 4.0 }, |mut v| {
+            v.field("name", "Name", s.name, ui.FieldSpec { w: .Fixed(160.0), h: .Fixed(30.0) }, |move value| .Name { value: move value })
+        })
+        if s.cover {
+            let st = v.style(ui.Style { overlay: true, blocks_input: true })
+            v.col("cover", ui.Box { w: .Fill, h: .Fill, style: st }, |mut v| {
+                v.key(.Space, ui.Mods {}, .Space)
+                v.key(.Char { ch: 's' }, ui.Mods {}, .Split)
+            })
+        }
+    })
+}
+
+priv fn on(mut s: KeyApp, move msg: KeyMsg, move cmds: ui.Cmds<KeyMsg>) -> ui.Cmds<KeyMsg> {
+    match msg {
+        .Name { value } => { s.name = value.clone() }
+        .Space => { s.heard.push("space") }
+        .Split => { s.heard.push("s") }
+        .All => { s.heard.push("all") }
+        .Copy => { s.heard.push("copy") }
+        .Paste => { s.heard.push("paste") }
+        .Escape => { s.heard.push("escape") }
+        .Erase => { s.heard.push("erase") }
+        .Cover => { s.cover = true }
+    }
+    cmds
+}
+
+test "keys that type or edit go to the focused field, not to window shortcuts" {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<KeyMsg>(128, 400.0, 200.0)
+    let app = KeyApp {}
+    let ctrl = ui.Mods { cmd: true }
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+
+    // Without a focused field, every key is a shortcut.
+    w.input_with(mut app, .Key { key: .Space }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 's' } }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'a' }, mods: ctrl }, draw, on)
+    assert app.heard == ["space", "s", "all"]
+    assert app.name == "ab"
+
+    w.input_with(mut app, .Focus { id: ui.key("root").child("form").child("name") }, draw, on)
+    w.input_with(mut app, .Key { key: .End }, draw, on)
+    w.input_with(mut app, .Key { key: .Space }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 's' } }, draw, on)
+    assert app.name == "ab s"
+    w.input_with(mut app, .Key { key: .Backspace }, draw, on)
+    assert app.name == "ab "
+    assert app.heard.len() == 3u64
+
+    // Copy belongs to the window until something is selected; paste and Escape always do.
+    w.input_with(mut app, .Key { key: .Char { ch: 'c' }, mods: ctrl }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'v' }, mods: ctrl }, draw, on)
+    w.input_with(mut app, .Key { key: .Escape }, draw, on)
+    assert app.heard == ["space", "s", "all", "copy", "paste", "escape"]
+    w.input_with(mut app, .Key { key: .Char { ch: 'a' }, mods: ctrl }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 'c' }, mods: ctrl }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 's' } }, draw, on)
+    assert app.name == "s"
+    assert app.heard.len() == 6u64
+
+    // When a blocking overlay occludes the focused field, overlay shortcuts win again.
+    ui.dispatch_with(mut w, mut app, KeyMsg.Cover, draw, on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+    assert w.routing.displayed.is_occluded(ui.key("root").child("form").child("name"))
+    w.input_with(mut app, .Key { key: .Space }, draw, on)
+    w.input_with(mut app, .Key { key: .Char { ch: 's' } }, draw, on)
+    assert app.name == "s"
+    assert app.heard == ["space", "s", "all", "copy", "paste", "escape", "space", "s"]
+}

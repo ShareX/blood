@@ -2894,6 +2894,7 @@ pub fn View.system_symbol_styled<Msg>(mut v: ui.View<Msg>, key: str, symbol: str
 
 /// Sends `msg` when `key` is pressed with exactly `mods` held. Bindings are matched before the
 /// window's own keys (Tab moves focus, Enter or Space presses, Left and Right move the caret).
+/// FORK PATCH: #22: while an editable field has the focus, the keys that type or edit in it go to the field first.
 /// Window/scope shortcuts are gated by active modal barriers, prefer the topmost overlay over
 /// base bindings, and lose to a matching `View.on_key` binding on the currently focused node.
 /// Scoped shortcuts whose enclosing scope node is fully covered by a non-enclosing active modal

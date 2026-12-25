@@ -3831,8 +3831,29 @@ priv fn bound_scope_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Opti
     .None
 }
 
+// FORK PATCH: #22: let a focused, visible, editable single-line field take typing and editing keys
+// before window/scope shortcuts, while keeping View.on_key on the focused node first.
+/// Whether the focused, editable single-line field takes this key before a window shortcut:
+/// typed characters, and the chords that edit its text or move its caret. Copy and cut stay
+/// with the window while nothing is selected in the field; paste always does.
+@budget(max_heap_allocs: 0)
+priv fn field_takes_key<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> bool {
+    let .Some(f) = ui.engine.focused_single_field(w) else { return false }
+    if w.routing.displayed.is_occluded(f.id) { return false }
+    match ui.edit_key(key, mods) {
+        .Pass => (key is KeyIn.Space || key is KeyIn.Char { .. }) && !mods.cmd && !mods.ctrl && !mods.opt
+        .Paste => false
+        .Copy | .Cut => {
+            let sel = ui.engine.input_selection(w, f.id, f)
+            sel.anchor != sel.caret
+        }
+        _ => true
+    }
+}
+
 fn bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)> {
     if bound_owned_key_slot(w, key, mods) is .Some(slot) { return .Some(slot) }
+    if field_takes_key(w, key, mods) { return .None } // FORK PATCH: #22
     bound_scope_key_slot(w, key, mods)
 }
 
