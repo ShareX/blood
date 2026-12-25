@@ -150,6 +150,12 @@ pub const RESTORE_ABNORMAL_ASYNC_IR: str = "call void @blood_restore_abnormal_ex
 pub const DEFINE_STAGE_IDS_PTR: str = "define weak hidden ptr @__b2_stage_ids_ptr() #0 {\nret ptr null\n}\n"
 
 
+// FORK PATCH: #30: Mach-O x86_64 forbids cross-TU symbol subtraction (`X86_64_RELOC_SUBTRACTOR`
+// with an undefined external owner), so x86_64 macOS uses direct pointers in trap-site records.
+pub fn site_uses_direct_ptr(target: LlvmTarget) -> bool {
+    target is LlvmTarget.X86_64MacOs
+}
+
 /// On ELF, give trap-site records a significant address (`linkonce hidden`) instead of `private
 /// unnamed_addr` so symbol resolution deduplicates identical `@.site_` / `@.lsite_` records across
 /// shards (and LLD's safe ICF does not compare their PC-relative relocations quadratically).
@@ -182,7 +188,13 @@ priv fn intern_anon_site_inner(mut t: TrapSiteTable, target: LlvmTarget) -> str 
         return ANON_SITE_SYM
     }
     let (link, local) = site_row_linkage(target)
-    trap_push_site(mut t, global_row(ANON_SITE_SYM, "$ANON_SITE_SYM = $link constant { i32, i32, [2 x i8] } { i32 8, i32 $SITE_EXPR_NONE, [2 x i8] c\"?\\00\" }, align 4\n", local))
+    // FORK PATCH: #30: direct pointer record on Mach-O x86_64.
+    if site_uses_direct_ptr(target) {
+        let _ = intern_anon_fn(mut t, target)
+        trap_push_site(mut t, global_row(ANON_SITE_SYM, "$ANON_SITE_SYM = $link constant { ptr, i32 } { ptr $ANON_FN_SYM, i32 $SITE_EXPR_NONE }, align 8\n", local))
+    } else {
+        trap_push_site(mut t, global_row(ANON_SITE_SYM, "$ANON_SITE_SYM = $link constant { i32, i32, [2 x i8] } { i32 8, i32 $SITE_EXPR_NONE, [2 x i8] c\"?\\00\" }, align 4\n", local))
+    }
     t.idx.has_anon_site = true
     trap_mark_min_len(mut t)
     ANON_SITE_SYM
@@ -217,7 +229,12 @@ pub fn intern_site(mut t: TrapSiteTable, owner: str, expr: Option<u32>, target: 
     let sym = site_symbol(owner, expr_word)
     if trap_has_site_key(mut t, sym) { return sym }
     let (link, local) = site_row_linkage(target)
-    trap_push_site(mut t, global_row(sym, "$sym = $link constant { i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr $owner to i64), i64 ptrtoint (ptr $sym to i64)) to i32), i32 $expr_word }, align 4\n", local))
+    // FORK PATCH: #30: direct pointer record on Mach-O x86_64.
+    if site_uses_direct_ptr(target) {
+        trap_push_site(mut t, global_row(sym, "$sym = $link constant { ptr, i32 } { ptr $owner, i32 $expr_word }, align 8\n", local))
+    } else {
+        trap_push_site(mut t, global_row(sym, "$sym = $link constant { i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr $owner to i64), i64 ptrtoint (ptr $sym to i64)) to i32), i32 $expr_word }, align 4\n", local))
+    }
     sym
 }
 
@@ -243,7 +260,12 @@ pub fn intern_located_site(mut t: TrapSiteTable, owner: str, loc_text: str, targ
     let sym = located_site_symbol(owner, loc_hex)
     if !trap_has_site_key(mut t, sym) {
         let (link, local) = site_row_linkage(target)
-        trap_push_site(mut t, global_row(sym, "$sym = $link constant { i32, i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr $owner to i64), i64 ptrtoint (ptr $sym to i64)) to i32), i32 $SITE_LOCATED_EXPR, i32 trunc (i64 sub (i64 ptrtoint (ptr $loc_sym to i64), i64 ptrtoint (ptr $sym to i64)) to i32) }, align 4\n", local))
+        // FORK PATCH: #30: direct pointer record on Mach-O x86_64.
+        if site_uses_direct_ptr(target) {
+            trap_push_site(mut t, global_row(sym, "$sym = $link constant { ptr, i32, ptr } { ptr $owner, i32 $SITE_LOCATED_EXPR, ptr $loc_sym }, align 8\n", local))
+        } else {
+            trap_push_site(mut t, global_row(sym, "$sym = $link constant { i32, i32, i32 } { i32 trunc (i64 sub (i64 ptrtoint (ptr $owner to i64), i64 ptrtoint (ptr $sym to i64)) to i32), i32 $SITE_LOCATED_EXPR, i32 trunc (i64 sub (i64 ptrtoint (ptr $loc_sym to i64), i64 ptrtoint (ptr $sym to i64)) to i32) }, align 4\n", local))
+        }
     }
     if t.idx.loc_owner != owner {
         t.idx.loc_syms.clear()
@@ -256,8 +278,20 @@ pub fn intern_located_site(mut t: TrapSiteTable, owner: str, loc_text: str, targ
 
 /// Inline site decoder: loads `%fn_name_<id>`, computes `#<12-lowercase-hex>`-trimmed `%fn_len_<id>`,
 /// loads `%expr_id_<id>`, and resolves `%is_loc_<id>` / `%loc_ptr_<id>` when `expr_id == -2`.
-priv fn push_site_decode_ir(mut out: str, id: str, site: str) {
-    out.push("%fn_off_$id = load volatile i32, ptr $site, align 4\n%fn_name_$id = getelementptr i8, ptr $site, i32 %fn_off_$id\n%exp_$id = getelementptr inbounds { i32, i32 }, ptr $site, i64 0, i32 1\n%expr_id_$id = load volatile i32, ptr %exp_$id, align 4\nbr label %sd_in_$id\nsd_in_$id:\nbr label %slen_h_$id\nslen_h_$id:\n%slen_i_$id = phi i64 [ 0, %sd_in_$id ], [ %slen_n_$id, %slen_b_$id ]\n%slen_p_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %slen_i_$id\n%slen_c_$id = load i8, ptr %slen_p_$id, align 1\n%slen_z_$id = icmp eq i8 %slen_c_$id, 0\nbr i1 %slen_z_$id, label %slen_d_$id, label %slen_b_$id\nslen_b_$id:\n%slen_n_$id = add i64 %slen_i_$id, 1\nbr label %slen_h_$id\nslen_d_$id:\n%gt13_$id = icmp ugt i64 %slen_i_$id, 13\n%trim_$id = sub i64 %slen_i_$id, 13\nbr i1 %gt13_$id, label %chk_h_$id, label %fn_d_$id\nchk_h_$id:\n%hp_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %trim_$id\n%hc_$id = load i8, ptr %hp_$id, align 1\n%ish_$id = icmp eq i8 %hc_$id, 35\nbr i1 %ish_$id, label %hx_l_$id, label %fn_d_$id\nhx_l_$id:\n%hxi_$id = phi i64 [ 1, %chk_h_$id ], [ %hxn_$id, %hx_ok_$id ]\n%hxd_$id = icmp ugt i64 %hxi_$id, 12\nbr i1 %hxd_$id, label %fn_d_$id, label %hx_b_$id\nhx_b_$id:\n%hxo_$id = add i64 %trim_$id, %hxi_$id\n%hxp_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %hxo_$id\n%hxc_$id = load i8, ptr %hxp_$id, align 1\n%hxd0_$id = sub i8 %hxc_$id, 48\n%isd_$id = icmp ult i8 %hxd0_$id, 10\n%hxa0_$id = sub i8 %hxc_$id, 97\n%isaf_$id = icmp ult i8 %hxa0_$id, 6\n%ishx_$id = or i1 %isd_$id, %isaf_$id\nbr i1 %ishx_$id, label %hx_ok_$id, label %fn_d_$id\nhx_ok_$id:\n%hxn_$id = add i64 %hxi_$id, 1\nbr label %hx_l_$id\nfn_d_$id:\n%ktrim_$id = phi i1 [ false, %slen_d_$id ], [ false, %chk_h_$id ], [ true, %hx_l_$id ], [ false, %hx_b_$id ]\n%fnl64_$id = select i1 %ktrim_$id, i64 %trim_$id, i64 %slen_i_$id\n%fn_len_$id = trunc i64 %fnl64_$id to i32\n%is_loc_$id = icmp eq i32 %expr_id_$id, $SITE_LOCATED_EXPR\nbr i1 %is_loc_$id, label %loc_y_$id, label %loc_d_$id\nloc_y_$id:\n%locp_$id = getelementptr inbounds { i32, i32, i32 }, ptr $site, i64 0, i32 2\n%loco_$id = load volatile i32, ptr %locp_$id, align 4\n%locs_$id = getelementptr i8, ptr $site, i32 %loco_$id\nbr label %loc_d_$id\nloc_d_$id:\n%loc_ptr_$id = phi ptr [ %locs_$id, %loc_y_$id ], [ null, %fn_d_$id ]\n")
+// FORK PATCH: #30: decode `{ ptr, i32[, ptr] }` records on Mach-O x86_64.
+priv fn push_site_decode_ir(mut out: str, id: str, site: str, target: LlvmTarget = LlvmTarget.X86_64Linux) {
+    let direct = site_uses_direct_ptr(target)
+    if direct {
+        out.push("%fn_name_$id = load volatile ptr, ptr $site, align 8\n%exp_$id = getelementptr inbounds { ptr, i32 }, ptr $site, i64 0, i32 1\n%expr_id_$id = load volatile i32, ptr %exp_$id, align 4\n")
+    } else {
+        out.push("%fn_off_$id = load volatile i32, ptr $site, align 4\n%fn_name_$id = getelementptr i8, ptr $site, i32 %fn_off_$id\n%exp_$id = getelementptr inbounds { i32, i32 }, ptr $site, i64 0, i32 1\n%expr_id_$id = load volatile i32, ptr %exp_$id, align 4\n")
+    }
+    let loc_ir = if direct {
+        "%locp_$id = getelementptr inbounds { ptr, i32, ptr }, ptr $site, i64 0, i32 2\n%locs_$id = load volatile ptr, ptr %locp_$id, align 8\n"
+    } else {
+        "%locp_$id = getelementptr inbounds { i32, i32, i32 }, ptr $site, i64 0, i32 2\n%loco_$id = load volatile i32, ptr %locp_$id, align 4\n%locs_$id = getelementptr i8, ptr $site, i32 %loco_$id\n"
+    }
+    out.push("br label %sd_in_$id\nsd_in_$id:\nbr label %slen_h_$id\nslen_h_$id:\n%slen_i_$id = phi i64 [ 0, %sd_in_$id ], [ %slen_n_$id, %slen_b_$id ]\n%slen_p_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %slen_i_$id\n%slen_c_$id = load i8, ptr %slen_p_$id, align 1\n%slen_z_$id = icmp eq i8 %slen_c_$id, 0\nbr i1 %slen_z_$id, label %slen_d_$id, label %slen_b_$id\nslen_b_$id:\n%slen_n_$id = add i64 %slen_i_$id, 1\nbr label %slen_h_$id\nslen_d_$id:\n%gt13_$id = icmp ugt i64 %slen_i_$id, 13\n%trim_$id = sub i64 %slen_i_$id, 13\nbr i1 %gt13_$id, label %chk_h_$id, label %fn_d_$id\nchk_h_$id:\n%hp_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %trim_$id\n%hc_$id = load i8, ptr %hp_$id, align 1\n%ish_$id = icmp eq i8 %hc_$id, 35\nbr i1 %ish_$id, label %hx_l_$id, label %fn_d_$id\nhx_l_$id:\n%hxi_$id = phi i64 [ 1, %chk_h_$id ], [ %hxn_$id, %hx_ok_$id ]\n%hxd_$id = icmp ugt i64 %hxi_$id, 12\nbr i1 %hxd_$id, label %fn_d_$id, label %hx_b_$id\nhx_b_$id:\n%hxo_$id = add i64 %trim_$id, %hxi_$id\n%hxp_$id = getelementptr inbounds i8, ptr %fn_name_$id, i64 %hxo_$id\n%hxc_$id = load i8, ptr %hxp_$id, align 1\n%hxd0_$id = sub i8 %hxc_$id, 48\n%isd_$id = icmp ult i8 %hxd0_$id, 10\n%hxa0_$id = sub i8 %hxc_$id, 97\n%isaf_$id = icmp ult i8 %hxa0_$id, 6\n%ishx_$id = or i1 %isd_$id, %isaf_$id\nbr i1 %ishx_$id, label %hx_ok_$id, label %fn_d_$id\nhx_ok_$id:\n%hxn_$id = add i64 %hxi_$id, 1\nbr label %hx_l_$id\nfn_d_$id:\n%ktrim_$id = phi i1 [ false, %slen_d_$id ], [ false, %chk_h_$id ], [ true, %hx_l_$id ], [ false, %hx_b_$id ]\n%fnl64_$id = select i1 %ktrim_$id, i64 %trim_$id, i64 %slen_i_$id\n%fn_len_$id = trunc i64 %fnl64_$id to i32\n%is_loc_$id = icmp eq i32 %expr_id_$id, $SITE_LOCATED_EXPR\nbr i1 %is_loc_$id, label %loc_y_$id, label %loc_d_$id\nloc_y_$id:\n${loc_ir}br label %loc_d_$id\nloc_d_$id:\n%loc_ptr_$id = phi ptr [ %locs_$id, %loc_y_$id ], [ null, %fn_d_$id ]\n")
 }
 
 pub fn merge_traps(mut t: TrapSiteTable, move from: TrapSiteTable) {

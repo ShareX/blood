@@ -440,9 +440,10 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     push_blame_runtime_for(mut out, link, target)
     push_check_text_writer(mut out, link)
     push_step_global(mut out, mode, target, link)
-    push_rt_trap(mut out, link, RtTrapOptions { unchecked: rt.unchecked_bounds, library: exports, ignore_site: rt.ignore_site })
+    // FORK PATCH: #30: direct pointer trap sites on Mach-O x86_64.
+    push_rt_trap(mut out, link, RtTrapOptions { unchecked: rt.unchecked_bounds, library: exports, ignore_site: rt.ignore_site, direct_site_ptr: site_uses_direct_ptr(target) })
     push_state_helpers(mut out, link, state_cells(), StateHelperOptions { with_set: true, process: true, attach_arena: cdylib_firewall(mode, target) }, target)
-    push_fail_report(mut out, link, pal)
+    push_fail_report(mut out, link, pal, target)
     let names = trap_names()
     for i in 0..names.len() { push_trap_handler_for(mut out, link, names[i], i + 1, exports, target) }
     push_among_handler_for(mut out, link, exports, pal, target)
