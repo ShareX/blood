@@ -62,6 +62,8 @@ uint64_t blood_ui_screen_front_window(double *out, uint64_t out_cap, uint8_t *ti
     return 0;
 }
 #endif
+// FORK PATCH: #34: input injection is implemented on Linux (input_linux.c) and Windows (input_win.c); 3 is "unsupported".
+#if !defined(_WIN32)
 uint64_t blood_ui_input_open(void) { return 3; }
 void blood_ui_input_close(void) {}
 uint64_t blood_ui_input_reason(uint8_t *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
@@ -70,6 +72,7 @@ uint64_t blood_ui_input_move(double x, double y) { (void)x; (void)y; return 0; }
 uint64_t blood_ui_input_wheel(int64_t notches) { (void)notches; return 0; }
 uint64_t blood_ui_input_key(uint64_t key) { (void)key; return 0; }
 uint64_t blood_ui_input_pointer(double *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
+#endif
 // FORK PATCH: #26: system tray is implemented on Linux (tray_linux.c) and Windows (tray_win.c).
 #if !defined(_WIN32)
 uint64_t blood_ui_tray_open(

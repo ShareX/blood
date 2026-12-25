@@ -8,7 +8,8 @@ pub enum InputKey { Home, Down, PageDown }
 /// Outcome of `input_open`.
 pub enum InputOpen {
     Ok
-    /// This desktop does not let a program do it (GNOME, KDE), or it is not Linux.
+    // FORK PATCH: #34
+    /// This desktop does not let a program do it (GNOME, KDE), or it is not Linux or Windows.
     Unsupported
     /// It should work but failed; `reason` is plain text.
     Unavailable { reason: str }
@@ -62,7 +63,8 @@ pub fn input_key(key: ui.InputKey) -> bool needs { ui.InputHost } {
     ui.InputHost.key(code) == 1
 }
 
-/// Where the pointer is, on X11 only; Wayland tells a program only about its own windows.
+// FORK PATCH: #34
+/// Where the pointer is, on X11 and Windows; Wayland tells a program only about its own windows.
 pub fn input_pointer() -> Option<(f64, f64)> needs { ui.InputHost } {
     let at: [f64; 2] = [0.0, 0.0]
     if ui.InputHost.pointer(mut at) == 1 { .Some((at[0], at[1])) } else { .None }
