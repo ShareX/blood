@@ -70,4 +70,36 @@ uint64_t blood_ui_input_move(double x, double y) { (void)x; (void)y; return 0; }
 uint64_t blood_ui_input_wheel(int64_t notches) { (void)notches; return 0; }
 uint64_t blood_ui_input_key(uint64_t key) { (void)key; return 0; }
 uint64_t blood_ui_input_pointer(double *out, uint64_t out_cap) { (void)out; (void)out_cap; return 0; }
+// FORK PATCH: #26: system tray is implemented on Linux (tray_linux.c) and Windows (tray_win.c).
+#if !defined(_WIN32)
+uint64_t blood_ui_tray_open(
+    const uint8_t *id, uint64_t id_len,
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *tooltip, uint64_t tooltip_len,
+    const uint8_t *icon_rgba, uint64_t icon_rgba_len,
+    uint32_t icon_w, uint32_t icon_h
+) {
+    (void)id; (void)id_len; (void)title; (void)title_len; (void)tooltip; (void)tooltip_len;
+    (void)icon_rgba; (void)icon_rgba_len; (void)icon_w; (void)icon_h;
+    return 0;
+}
+uint64_t blood_ui_tray_set_tooltip(uint64_t handle, const uint8_t *tooltip, uint64_t tooltip_len) {
+    (void)handle; (void)tooltip; (void)tooltip_len; return 0;
+}
+uint64_t blood_ui_tray_set_menu(uint64_t handle, const uint8_t *items_encoded, uint64_t items_len) {
+    (void)handle; (void)items_encoded; (void)items_len; return 0;
+}
+uint64_t blood_ui_tray_poll(uint64_t handle, uint32_t *out, uint64_t out_cap) {
+    (void)handle; (void)out; (void)out_cap; return 0;
+}
+void blood_ui_tray_close(uint64_t handle) { (void)handle; }
+uint64_t blood_ui_notify(
+    const uint8_t *app, uint64_t app_len,
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *body, uint64_t body_len
+) {
+    (void)app; (void)app_len; (void)title; (void)title_len; (void)body; (void)body_len;
+    return 0;
+}
+#endif
 #endif

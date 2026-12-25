@@ -1,0 +1,133 @@
+/// FORK PATCH: #26: system tray icon with menu (Linux StatusNotifierItem + DBusMenu, Windows Shell_NotifyIcon).
+namespace ui
+
+/// One entry in a system tray popup menu.
+pub struct TrayItem {
+    /// Positive caller-chosen identifier delivered in `TrayEvent.Menu { id }`. Ignored for separators.
+    pub id: u32
+    /// Display label. Control characters (`\t`, `\r`, `\n`, `\0`) are stripped.
+    pub label: str
+    /// Disabled items are shown greyed out and cannot be clicked.
+    pub enabled: bool = true
+    /// Checked items display a checkmark where supported.
+    pub checked: bool = false
+    /// Renders a horizontal divider instead of a clickable label.
+    pub separator: bool = false
+}
+
+/// Event popped from `Tray.poll()`.
+@derive(Copy, Eq, Show)
+pub enum TrayEvent {
+    None
+    /// The tray icon itself was activated (left-click).
+    Activate
+    /// A menu item with `id` was chosen.
+    Menu { id: u32 }
+}
+
+/// Native extension for `ui.Tray`.
+pub shareable extern service TrayHost {
+    priv fn open(id: [u8], title: [u8], tooltip: [u8], icon_rgba: [u8], icon_w: u32, icon_h: u32) -> u64 = "blood_ui_tray_open"
+    priv fn set_tooltip(handle: u64, tooltip: [u8]) -> u64 = "blood_ui_tray_set_tooltip"
+    priv fn set_menu(handle: u64, items_encoded: [u8]) -> u64 = "blood_ui_tray_set_menu"
+    priv fn poll(handle: u64, mut out: [u32]) -> u64 = "blood_ui_tray_poll"
+    priv fn close(handle: u64) = "blood_ui_tray_close"
+}
+
+/// Live system tray icon handle. Call `close` before exit to remove the icon cleanly.
+@derive(Copy)
+pub struct Tray {
+    priv handle: u64
+}
+
+priv fn push_sanitized_label(mut out: std.bytes.Bytes, s: str) {
+    let bs: [u8] = s
+    let i: u64 = 0u64
+    while i < bs.len {
+        let b = bs[i]
+        if b != 0u8 && b != '\t' && b != '\r' && b != '\n' {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+}
+
+/// Encodes menu items into line-delimited `<id>\t<flags>\t<label>\n` wire records for the native host.
+priv fn encode_tray_menu(items: [ui.TrayItem]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < items.len {
+        let item = items[i]
+        let flags: u64 = (if item.enabled { 1u64 } else { 0u64 })
+            | (if item.checked { 2u64 } else { 0u64 })
+            | (if item.separator { 4u64 } else { 0u64 })
+        out.push_u64(item.id.to_u64())
+        out.push_byte('\t')
+        out.push_u64(flags)
+        out.push_byte('\t')
+        push_sanitized_label(mut out, item.label)
+        out.push_byte('\n')
+        i += 1u64
+    }
+    out
+}
+
+/// Opens a system tray icon. `icon_rgba` is optional (`[]`, `0`, `0` uses the app's icon resource
+/// on Windows or icon name `id` on Linux). Returns `.None` when unsupported or unavailable.
+pub fn Tray.open(id: str, title: str, tooltip: str, icon_rgba: [u8], icon_w: u32, icon_h: u32) -> Option<ui.Tray> needs { ui.TrayHost } {
+    if id.is_empty() { return .None }
+    let expected = icon_w.to_u64() * icon_h.to_u64() * 4u64
+    let (pix, pw, ph): ([u8], u32, u32) = if icon_w > 0u32 && icon_h > 0u32 && icon_rgba.len == expected {
+        (icon_rgba, icon_w, icon_h)
+    } else {
+        ([], 0u32, 0u32)
+    }
+    let handle = ui.TrayHost.open(id, title, tooltip, pix, pw, ph)
+    if handle == 0u64 { .None } else { .Some(ui.Tray { handle }) }
+}
+
+/// Whether this tray handle is active.
+@budget(max_heap_allocs: 0)
+pub fn Tray.is_open(t: ui.Tray) -> bool { t.handle != 0u64 }
+
+/// Updates the hover tooltip text.
+pub fn Tray.set_tooltip(t: ui.Tray, tooltip: str) -> bool needs { ui.TrayHost } {
+    t.handle != 0u64 && ui.TrayHost.set_tooltip(t.handle, tooltip) == 1u64
+}
+
+/// Replaces the popup context menu items.
+pub fn Tray.set_menu(t: ui.Tray, items: [ui.TrayItem]) -> bool needs { ui.TrayHost } {
+    if t.handle == 0u64 { return false }
+    let encoded = encode_tray_menu(items)
+    ui.TrayHost.set_menu(t.handle, encoded.view_of()) == 1u64
+}
+
+/// Pops the oldest pending tray event without blocking.
+pub fn Tray.poll(t: ui.Tray) -> ui.TrayEvent needs { ui.TrayHost } {
+    if t.handle == 0u64 { return .None }
+    let out: [u32; 2] = [0u32, 0u32]
+    if ui.TrayHost.poll(t.handle, mut out) == 0u64 { return .None }
+    if out[0] == 1u32 { .Activate }
+    else if out[0] == 2u32 { .Menu { id: out[1] } }
+    else { .None }
+}
+
+/// Removes the tray icon and releases host resources. Idempotent.
+pub fn Tray.close(mut t: ui.Tray) needs { ui.TrayHost } {
+    if t.handle != 0u64 {
+        ui.TrayHost.close(t.handle)
+        t.handle = 0u64
+    }
+}
+
+test "encode_tray_menu encodes flags and strips control characters from labels" {
+    let items: Vec<ui.TrayItem> = [
+        ui.TrayItem { id: 1u32, label: "Open\tShareX\n", enabled: true, checked: false, separator: false },
+        ui.TrayItem { id: 0u32, label: "", enabled: false, checked: false, separator: true },
+        ui.TrayItem { id: 42u32, label: "Auto Upload", enabled: true, checked: true, separator: false },
+        ui.TrayItem { id: 7u32, label: "Busy", enabled: false, checked: false, separator: false },
+    ]
+    let enc = encode_tray_menu(items.view_of())
+    let text = try { enc.to_str()? } catch { std.Malformed { .. } => "invalid-utf8" }
+    assert text == "1\t1\tOpenShareX\n0\t4\t\n42\t3\tAuto Upload\n7\t0\tBusy\n"
+}
