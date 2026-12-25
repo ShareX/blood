@@ -27,6 +27,7 @@ test "Wayland options leave headless windows alone" {
     provide { ui.WaylandHost } {
         let sh = ui.Window.headless(.Dark)
         assert !sh.uses_layer_shell()
+        assert !sh.set_layer_keyboard(.OnDemand)
     }
 }
 

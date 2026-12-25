@@ -13,6 +13,16 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
     (void)handle;
     return 0;
 }
+// FORK PATCH: #16
+uint64_t blood_linux_layer_keyboard(uint64_t handle, uint64_t keyboard) {
+    (void)handle; (void)keyboard;
+    return 0;
+}
+// FORK PATCH: #18
+uint64_t blood_linux_panel_move(uint64_t handle) {
+    (void)handle;
+    return 0;
+}
 // FORK PATCH: #10: screen reading is Linux-only for now; 3 is "unsupported".
 uint64_t blood_ui_screen_read(void) { return 3; }
 uint64_t blood_ui_screen_count(void) { return 0; }

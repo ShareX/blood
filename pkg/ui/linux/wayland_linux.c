@@ -52,6 +52,19 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
     WaylandRegistry *reg = wayland_registry(s);
     return reg && reg->surface;
 }
+// FORK PATCH: #16
+uint64_t blood_linux_layer_keyboard(uint64_t handle, uint64_t keyboard) {
+    BORROW_SHELL(s, handle);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || keyboard > 2u) return 0;
+    return wayland_set_layer_keyboard(s, (uint32_t)keyboard);
+}
+// FORK PATCH: #18
+uint64_t blood_linux_panel_move(uint64_t handle) {
+    BORROW_SHELL(s, handle);
+    if (!s || s->dead || !s->is_panel) return 0;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_begin_panel_move(s);
+    return s->kind == UI_SURFACE_XCB && x11_begin_panel_move(s);
+}
 #endif
 
 #define WL_CLIP_MAX              (4u * 1024u * 1024u)
@@ -626,6 +639,117 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
     return 1uLL;
 }
 
+// FORK PATCH: #18: pointer positions are relative to the panel, which moves under them. A position is
+// only useful with the origin it was measured from, so one move is sent at a time and the next one
+// waits until the compositor has answered that it handled the last.
+static void panel_move_send(LinuxShell *s);
+// Where the pointer is on the panel, from the distance it went: positions follow a panel that still glides.
+static void panel_move_point(LinuxShell *s) {
+    double us = (double)ui_scale_of(s);
+    s->ptr_x = (s->panel_move.grab_x + s->panel_move.rel_x - (s->panel_move.at_x - s->panel_move.from_x)) / us;
+    s->ptr_y = (s->panel_move.grab_y + s->panel_move.rel_y - (s->panel_move.at_y - s->panel_move.from_y)) / us;
+}
+static void panel_move_done(void *d, struct wl_callback *cb, uint32_t serial) {
+    (void)serial;
+    LinuxShell *s = d;
+    wl_callback_destroy(cb);
+    s->panel_move.cb = NULL;
+    // The compositor sends no motion when the panel moves under a pointer that rests.
+    if (!s->panel_move.fixed && !s->panel_move.rel) {
+        s->ptr_x -= (s->panel_move.sent_x - s->panel_move.at_x) / (double)ui_scale_of(s);
+        s->ptr_y -= (s->panel_move.sent_y - s->panel_move.at_y) / (double)ui_scale_of(s);
+    }
+    s->panel_move.at_x = s->panel_move.sent_x;
+    s->panel_move.at_y = s->panel_move.sent_y;
+    if (s->panel_move.rel) panel_move_point(s);
+    panel_move_send(s);
+}
+static const struct wl_callback_listener panel_move_l = { .done = panel_move_done };
+static void panel_move_send(LinuxShell *s) {
+    if (s->dead || s->panel_move.cb || !s->configured ||
+        (s->panel_move.want_x == s->panel_move.at_x && s->panel_move.want_y == s->panel_move.at_y)) return;
+    s->panel_move.sent_x = s->panel_move.want_x;
+    s->panel_move.sent_y = s->panel_move.want_y;
+    if (!wayland_set_panel_origin(s, (float)s->panel_move.want_x, (float)s->panel_move.want_y)) return;
+    s->panel_move.cb = wl_display_sync(s->wl_dpy);
+    if (!s->panel_move.cb) return;
+    wl_callback_add_listener(s->panel_move.cb, &panel_move_l, s);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+static void panel_move_cancel(LinuxShell *s) {
+    if (s->panel_move.cb) wl_callback_destroy(s->panel_move.cb);
+    s->panel_move.cb = NULL;
+    s->panel_move.on = false;
+}
+static void panel_move_to(LinuxShell *s, double x, double y) {
+    bool fixed = s->panel_move.fixed;
+    s->panel_move.want_x = (fixed ? s->panel_move.from_x : s->panel_move.at_x) + (int32_t)lround(x - s->panel_move.grab_x);
+    s->panel_move.want_y = (fixed ? s->panel_move.from_y : s->panel_move.at_y) + (int32_t)lround(y - s->panel_move.grab_y);
+    panel_move_send(s);
+}
+// Keeps the pointer at (*x, *y), in points of display `i`, on the displays: the mouse can go on past an
+// edge, the pointer cannot.
+static void panel_move_clamp(const LinuxShell *s, uint32_t i, double *x, double *y) {
+    if (i >= s->out_n || !s->out_has_log[i]) return;
+    double px = *x + s->out_log_x[i], py = *y + s->out_log_y[i], best = INFINITY, bx = px, by = py;
+    for (uint32_t k = 0; k < s->out_n; k++) {
+        if (!s->out_has_log[k]) continue;
+        double cx = fmin(fmax(px, s->out_log_x[k]), s->out_log_x[k] + s->out_log_w[k] - 1.0);
+        double cy = fmin(fmax(py, s->out_log_y[k]), s->out_log_y[k] + s->out_log_h[k] - 1.0);
+        double far = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+        if (far < best) { best = far; bx = cx; by = cy; }
+    }
+    *x = bx - s->out_log_x[i];
+    *y = by - s->out_log_y[i];
+}
+static uint32_t panel_output(const LinuxShell *s) {
+    WaylandRegistry *reg = wayland_registry(s);
+    if (reg && reg->request.output < s->out_n && s->wl_out[reg->request.output]) return reg->request.output;
+    for (uint32_t i = 0; i < s->out_n; i++) if (s->out_shows[i]) return i;
+    return UINT32_MAX;
+}
+static void rel_motion(void *d, struct zwp_relative_pointer_v1 *r, uint32_t hi, uint32_t lo, wl_fixed_t dx, wl_fixed_t dy,
+                       wl_fixed_t raw_dx, wl_fixed_t raw_dy) {
+    (void)r; (void)hi; (void)lo; (void)raw_dx; (void)raw_dy;
+    LinuxShell *s = d;
+    if (!s->ptr_down) return;
+    s->panel_move.rel = true;
+    double gx = s->panel_move.from_x + s->panel_move.grab_x, gy = s->panel_move.from_y + s->panel_move.grab_y;
+    double x = gx + s->panel_move.rel_x + wl_fixed_to_double(dx), y = gy + s->panel_move.rel_y + wl_fixed_to_double(dy);
+    if (s->panel_move.on) panel_move_clamp(s, panel_output(s), &x, &y);
+    s->panel_move.rel_x = x - gx;
+    s->panel_move.rel_y = y - gy;
+    if (!s->panel_move.on) return;
+    s->panel_move.want_x = s->panel_move.from_x + (int32_t)lround(s->panel_move.rel_x);
+    s->panel_move.want_y = s->panel_move.from_y + (int32_t)lround(s->panel_move.rel_y);
+    panel_move_send(s);
+}
+static const struct zwp_relative_pointer_v1_listener rel_l = { .relative_motion = rel_motion };
+static void rel_pointer_start(LinuxShell *s) {
+    if (s->panel_move.rel_ptr || !s->panel_move.rel_mgr || !s->wl_ptr) return;
+    s->panel_move.rel_ptr = zwp_relative_pointer_manager_v1_get_relative_pointer(s->panel_move.rel_mgr, s->wl_ptr);
+    if (s->panel_move.rel_ptr) zwp_relative_pointer_v1_add_listener(s->panel_move.rel_ptr, &rel_l, s);
+}
+UI_LINUX_INTERNAL bool wayland_begin_panel_move(LinuxShell *s) {
+    float xy[2];
+    if (!s || !s->ptr_down || !s->configured || !wayland_panel_origin(s, xy)) return false;
+    if (s->panel_move.cb) return false;
+    // Sway reports a held pointer relative to where the surface was at the press, others to where it is.
+    s->panel_move.fixed = getenv("SWAYSOCK") != NULL;
+    s->panel_move.from_x = s->panel_move.at_x = s->panel_move.want_x = (int32_t)lroundf(xy[0]);
+    s->panel_move.from_y = s->panel_move.at_y = s->panel_move.want_y = (int32_t)lroundf(xy[1]);
+    s->panel_move.on = true;
+    if (s->panel_move.rel) {
+        s->panel_move.want_x += (int32_t)lround(s->panel_move.rel_x);
+        s->panel_move.want_y += (int32_t)lround(s->panel_move.rel_y);
+        panel_move_send(s);
+        return true;
+    }
+    // The pointer may have moved between the press and this call.
+    panel_move_to(s, s->ptr_x * (double)ui_scale_of(s), s->ptr_y * (double)ui_scale_of(s));
+    return true;
+}
+
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
     (void)p;
     LinuxShell *s = d;
@@ -638,6 +762,7 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     s->ptr_y = wl_fixed_to_double(y) / us;
     // FORK PATCH: #10: a picking surface needs the position before the pointer moves.
     if (s->is_cover) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    rel_pointer_start(s); // FORK PATCH: #18
 }
 // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
 // not while the button is down, when the move would drag what it holds there.
@@ -645,6 +770,7 @@ static void pointer_left(LinuxShell *s) {
     bool dragging = s->ptr_down;
     s->ptr_inside = false;
     s->ptr_down = false;
+    s->panel_move.on = false; // FORK PATCH: #18
     if (!dragging) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
 }
 static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
@@ -659,17 +785,37 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, 
     double us = (double)ui_scale_of(s);
     s->ptr_x = wl_fixed_to_double(x) / us;
     s->ptr_y = wl_fixed_to_double(y) / us;
+    if (s->panel_move.on && s->panel_move.rel) panel_move_point(s); // FORK PATCH: #18
+    else if (s->panel_move.on) panel_move_to(s, wl_fixed_to_double(x), wl_fixed_to_double(y));
     push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
 }
+// FORK PATCH: #14: pack pointer button (0=left, 1=right, 2=middle) in bits 16..17 matching core.blood.
+static uint32_t wayland_button_bits(uint32_t button) {
+    if (button == 0x110u) return 0u;
+    if (button == 0x111u) return 1u << 16;
+    if (button == 0x112u) return 2u << 16;
+    return UINT32_MAX;
+}
+
 // A press and a release carry the point they happened at, so the host can tell a click from a drag.
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, uint32_t button, uint32_t state) {
     (void)p; (void)t;
     LinuxShell *s = d;
-    if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
+    bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (pressed) wl_clip_set_serial(s, ser);
+    uint32_t btn_bits = wayland_button_bits(button);
+    if (btn_bits == UINT32_MAX) return;
     if (button == 0x110u) {
-        s->ptr_down = state == WL_POINTER_BUTTON_STATE_PRESSED;
-        push_point(s, s->ptr_down ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+        s->ptr_down = pressed;
+        s->panel_move.on = false; // FORK PATCH: #18
+        if (pressed) {
+            s->panel_move.rel = false;
+            s->panel_move.rel_x = s->panel_move.rel_y = 0.0;
+            s->panel_move.grab_x = s->ptr_x * (double)ui_scale_of(s);
+            s->panel_move.grab_y = s->ptr_y * (double)ui_scale_of(s);
+        }
     }
+    push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | btn_bits, s->ptr_x, s->ptr_y);
 }
 // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
 static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
@@ -703,6 +849,7 @@ static void release_wl_pointer(LinuxShell *s) {
     // An unplugged mouse sends no leave.
     if (s->ptr_inside) pointer_left(s);
     if (s->cur_dev) { wp_cursor_shape_device_v1_destroy(s->cur_dev); s->cur_dev = NULL; }
+    if (s->panel_move.rel_ptr) { zwp_relative_pointer_v1_destroy(s->panel_move.rel_ptr); s->panel_move.rel_ptr = NULL; }
     if (!s->wl_ptr) return;
     if (s->wl_seat_ver >= 3u) wl_pointer_release(s->wl_ptr);
     else wl_pointer_destroy(s->wl_ptr);
@@ -1026,6 +1173,14 @@ static void layer_size(LinuxShell *s, WaylandRegistry *reg, bool initial) {
     reg->requested_h = h;
 }
 
+static void layer_keyboard(LinuxShell *s, WaylandRegistry *reg) {
+    uint32_t keyboard = reg->request.keyboard;
+    if (s->no_key || (keyboard == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND &&
+        zwlr_layer_surface_v1_get_version(reg->surface) < ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION))
+        keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+    zwlr_layer_surface_v1_set_keyboard_interactivity(reg->surface, keyboard);
+}
+
 static void layer_apply(LinuxShell *s, WaylandRegistry *reg) {
     const LayerRequest *r = &reg->request;
     struct zwlr_layer_surface_v1 *surface = reg->surface;
@@ -1033,11 +1188,7 @@ static void layer_apply(LinuxShell *s, WaylandRegistry *reg) {
     layer_size(s, reg, true);
     zwlr_layer_surface_v1_set_margin(surface, r->top, r->right, r->bottom, r->left);
     zwlr_layer_surface_v1_set_exclusive_zone(surface, r->zone);
-    uint32_t keyboard = r->keyboard;
-    if (s->no_key || (keyboard == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND &&
-        zwlr_layer_surface_v1_get_version(surface) < ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION))
-        keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
-    zwlr_layer_surface_v1_set_keyboard_interactivity(surface, keyboard);
+    layer_keyboard(s, reg);
 }
 
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
@@ -1056,6 +1207,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0 && !s->cur_mgr) {
         s->cur_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+    } else if (s->is_panel && !s->panel_move.rel_mgr && strcmp(iface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
+        s->panel_move.rel_mgr = wl_registry_bind(reg, name, &zwp_relative_pointer_manager_v1_interface, 1); // FORK PATCH: #18
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -1195,6 +1348,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
     if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
 #endif
+    panel_move_cancel(s); // FORK PATCH: #18
     WaylandRegistry *reg = wayland_registry(s);
     if (reg && reg->surface) zwlr_layer_surface_v1_destroy(reg->surface);
     if (reg && reg->manager) {
@@ -1209,6 +1363,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     release_wl_keyboard(s);
     release_wl_pointer(s);
     if (s->cur_mgr) { wp_cursor_shape_manager_v1_destroy(s->cur_mgr); s->cur_mgr = NULL; }
+    if (s->panel_move.rel_mgr) { zwp_relative_pointer_manager_v1_destroy(s->panel_move.rel_mgr); s->panel_move.rel_mgr = NULL; }
     s->cur_kind = UI_CURSOR_DEFAULT;
     s->ptr_serial = 0u;
     if (s->wl_seat) {
@@ -1445,6 +1600,7 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
         if (!wayland_frame_ready(s)) ui_gpu_retire_swapchain(s->gpu);
         if (s->dead) return 0;
         wayland_drop_frame(s);
+        panel_move_cancel(s); // FORK PATCH: #18
         if (s->ptr_inside) pointer_left(s);
         // Unmapping resets the toplevel and voids any configure still on its way: acking one would
         // be a fatal error, so drop the object it is addressed to. Showing makes a new one.
@@ -1471,6 +1627,113 @@ fail:
     destroy_toplevel(s);
     if (!s->dead && s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
     return 0;
+}
+
+// FORK PATCH: #13: live origin read/write and size commit for Wayland layer-shell panels.
+// A hidden panel has no layer state to change: a commit would map it again with the wrong state.
+// It only keeps the request, which layer_apply replays when the panel is shown.
+UI_LINUX_INTERNAL bool wayland_panel_origin(const LinuxShell *s, float *xy) {
+    if (!s || s->dead || !xy || !s->is_panel) return false;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (!reg || !reg->surface) return false;
+    uint32_t top_left = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+    if (reg->request.anchors != top_left) return false;
+    // FORK PATCH: #18: a move that waits for its turn is already where the panel is going.
+    xy[0] = (float)(s->panel_move.cb ? s->panel_move.want_x : reg->request.left);
+    xy[1] = (float)(s->panel_move.cb ? s->panel_move.want_y : reg->request.top);
+    return true;
+}
+
+UI_LINUX_INTERNAL bool wayland_set_panel_origin(LinuxShell *s, float x, float y) {
+    if (!s || s->dead || !s->is_panel || !isfinite(x) || !isfinite(y)) return false;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (!reg || !reg->surface || !s->wl_surf || !s->wl_dpy) return false;
+    uint32_t top_left = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+    int32_t left = (int32_t)lroundf(fminf(fmaxf(x, -100000.0f), 100000.0f));
+    int32_t top = (int32_t)lroundf(fminf(fmaxf(y, -100000.0f), 100000.0f));
+    if (reg->request.anchors == top_left && reg->request.left == left && reg->request.top == top &&
+        reg->request.right == 0 && reg->request.bottom == 0) {
+        return true;
+    }
+    reg->request.anchors = top_left;
+    reg->request.top = top;
+    reg->request.left = left;
+    reg->request.right = 0;
+    reg->request.bottom = 0;
+    if (!s->configured) return true;
+    zwlr_layer_surface_v1_set_anchor(reg->surface, top_left);
+    zwlr_layer_surface_v1_set_margin(reg->surface, top, 0, 0, left);
+    layer_size(s, reg, false);
+    if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return false; }
+    return true;
+}
+
+UI_LINUX_INTERNAL void wayland_commit_layer_size(LinuxShell *s) {
+    if (!s || s->dead || !s->is_panel || !s->configured || !s->wl_surf || !s->wl_dpy) return;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (!reg || !reg->surface) return;
+    layer_size(s, reg, false);
+    if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
+}
+
+// FORK PATCH: #16: let a live layer panel start or stop taking the keyboard. Some compositors
+// focus an on-demand panel as soon as it maps, so a passive one must open with none.
+UI_LINUX_INTERNAL bool wayland_set_layer_keyboard(LinuxShell *s, uint32_t keyboard) {
+    if (!s || s->dead || !s->is_panel || keyboard > ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND) return false;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (!reg || !reg->surface || !s->wl_surf || !s->wl_dpy) return false;
+    if (s->no_key && keyboard != ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) return false;
+    if (keyboard == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND &&
+        zwlr_layer_surface_v1_get_version(reg->surface) < ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION)
+        return false;
+    if (reg->request.keyboard == keyboard) return true;
+    reg->request.keyboard = keyboard;
+    if (!s->configured) return true;
+    layer_keyboard(s, reg);
+    if (!s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+    if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return false; }
+    return true;
+}
+
+// FORK PATCH: #15: apply overlay hit rects to wl_surface_set_input_region on Wayland panels.
+// The region outlives hiding; only a shown panel commits it at once.
+UI_LINUX_INTERNAL uint64_t wayland_set_overlay_hits(LinuxShell *s, const ClipRect *rects, uint64_t rects_len) {
+    if (!s || s->dead || !s->wl_comp || !s->wl_surf) return 0uLL;
+    if (!s->is_panel || s->ignores_mouse) return 1uLL;
+    if (rects_len == 0uLL) {
+        if (s->wl_custom_input_region) {
+            wl_surface_set_input_region(s->wl_surf, NULL);
+            if (s->configured && !s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+            if (s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0uLL; }
+            s->wl_custom_input_region = false;
+        }
+        return 1uLL;
+    }
+    struct wl_region *reg = wl_compositor_create_region(s->wl_comp);
+    if (!reg) return 0uLL;
+    float us = ui_scale_of(s);
+    for (uint64_t i = 0uLL; i < rects_len; i++) {
+        float x = rects[i].rect[0] * us;
+        float y = rects[i].rect[1] * us;
+        float w = rects[i].rect[2] * us;
+        float h = rects[i].rect[3] * us;
+        if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0.0f || h <= 0.0f) continue;
+        // A cast of a float outside int32_t is undefined; no panel is larger than this.
+        float lim = 100000.0f;
+        int32_t ix = (int32_t)floorf(fminf(fmaxf(x, -lim), lim));
+        int32_t iy = (int32_t)floorf(fminf(fmaxf(y, -lim), lim));
+        int32_t iw = (int32_t)ceilf(fminf(fmaxf(x + w, -lim), lim)) - ix;
+        int32_t ih = (int32_t)ceilf(fminf(fmaxf(y + h, -lim), lim)) - iy;
+        if (iw > 0 && ih > 0) wl_region_add(reg, ix, iy, iw, ih);
+    }
+    wl_surface_set_input_region(s->wl_surf, reg);
+    wl_region_destroy(reg);
+    if (s->configured && !s->wl_scale_pending) wl_surface_commit(s->wl_surf);
+    if (s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0uLL; }
+    s->wl_custom_input_region = true;
+    return 1uLL;
 }
 
 UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {

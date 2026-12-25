@@ -17,6 +17,7 @@
 // FORK PATCH: #4: xdg-output logical size and name for fractional Wayland scales.
 #include "third_party/xdg-output-unstable-v1-client-protocol.h"
 #include "third_party/cursor-shape-v1-client-protocol.h"
+#include "third_party/relative-pointer-unstable-v1-client-protocol.h" // FORK PATCH: #18
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -124,6 +125,21 @@ typedef struct LinuxShell {
     bool          is_cover;
     uint32_t      cover_display;
     bool          ignores_mouse;
+    // FORK PATCH: #18: a panel that follows the pointer while the left button is down.
+    // `grab` is the pointer inside the panel, `from` the origin at the press, `at` the origin the
+    // compositor uses now, `want` the newest one. Wayland waits for `cb` before it sends the next.
+    struct {
+        bool on, fixed;
+        double grab_x, grab_y;
+        int32_t from_x, from_y, at_x, at_y, sent_x, sent_y, want_x, want_y;
+        struct wl_callback *cb;
+        // With a relative pointer: how far the mouse went since the press. Positions inside the panel
+        // are wrong while a compositor glides it to its new place; distances never are.
+        bool rel;
+        double rel_x, rel_y;
+        struct zwp_relative_pointer_manager_v1 *rel_mgr;
+        struct zwp_relative_pointer_v1 *rel_ptr;
+    } panel_move;
     bool          activating;
     uint64_t      next_tick_ns;
     char          title[256];
@@ -203,6 +219,7 @@ typedef struct LinuxShell {
     bool                  acked_full; // the last acked configure was fullscreen
     double                ptr_x, ptr_y;
     bool                  axis_fine;
+    bool                  wl_custom_input_region; // FORK PATCH: #15
 
     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
     struct xkb_context   *xkb_ctx;
@@ -351,6 +368,16 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index);
 UI_LINUX_INTERNAL uint64_t wayland_list_displays(const LinuxShell *s, UiDisplayMetrics *out, uint64_t out_cap);
 UI_LINUX_INTERNAL uint64_t wayland_display_name(const LinuxShell *s, uint64_t display_index, uint8_t *out, uint64_t out_cap);
+// FORK PATCH: #13: live origin read/write and size commit for Wayland layer-shell panels.
+UI_LINUX_INTERNAL bool     wayland_panel_origin(const LinuxShell *s, float *xy);
+UI_LINUX_INTERNAL bool     wayland_set_panel_origin(LinuxShell *s, float x, float y);
+UI_LINUX_INTERNAL void     wayland_commit_layer_size(LinuxShell *s);
+// FORK PATCH: #16: change a live layer panel's keyboard interactivity.
+UI_LINUX_INTERNAL bool     wayland_set_layer_keyboard(LinuxShell *s, uint32_t keyboard);
+UI_LINUX_INTERNAL bool     wayland_begin_panel_move(LinuxShell *s);
+UI_LINUX_INTERNAL bool     x11_begin_panel_move(LinuxShell *s);
+// FORK PATCH: #15: apply overlay hit rects to wl_surface_set_input_region on Wayland panels.
+UI_LINUX_INTERNAL uint64_t wayland_set_overlay_hits(LinuxShell *s, const ClipRect *rects, uint64_t rects_len);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
