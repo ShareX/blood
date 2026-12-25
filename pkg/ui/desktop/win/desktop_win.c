@@ -1348,6 +1348,22 @@ int32_t blood_ui_desktop_set_dock_badge(uint32_t has_label, const uint8_t *label
     return BLOOD_DESKTOP_ERR_UNSUPPORTED;
 }
 
+// FORK PATCH: #28: Windows desktop notifications via Shell_NotifyIconW (NIF_INFO toast).
+static SRWLOCK g_notif_lock = SRWLOCK_INIT;
+static HWND    g_notif_hwnd = NULL;
+static bool    g_notif_active = false;
+static char    g_notif_last_id[256] = { 0 };
+static char    g_notif_clicks[BLOOD_DESKTOP_NOTIF_CLICK_CAP][256];
+static uint32_t g_notif_head = 0u;
+static uint32_t g_notif_tail = 0u;
+
+static void desktop_notif_copy_utf8(char *dst, size_t cap, const uint8_t *src, uint64_t len) {
+    if (cap == 0u) return;
+    size_t n = (src && len > 0u) ? (size_t)(len < cap - 1u ? len : cap - 1u) : 0u;
+    if (n > 0u) memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 int32_t blood_ui_desktop_notify(
     const uint8_t *title, uint64_t title_len,
     const uint8_t *body, uint64_t body_len,
@@ -1367,16 +1383,84 @@ int32_t blood_ui_desktop_notify(
     if (has_identifier != 0u && !desktop_validate_utf8_no_nul(identifier, identifier_len, BLOOD_DESKTOP_MAX_INPUT_BYTES)) {
         return BLOOD_DESKTOP_ERR_INVALID_ARG;
     }
-    // Windows toast notifications require an AppUserModelID and host HWND / TrayHost.
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+
+    wchar_t *wtitle = NULL, *wbody = NULL, *wsub = NULL;
+    int32_t rc = desktop_utf8_to_wide_opt(title, title_len, BLOOD_DESKTOP_MAX_INPUT_BYTES, &wtitle, NULL);
+    if (rc == BLOOD_DESKTOP_OK) rc = desktop_utf8_to_wide_opt(body, body_len, BLOOD_DESKTOP_MAX_INPUT_BYTES, &wbody, NULL);
+    if (rc == BLOOD_DESKTOP_OK && has_subtitle != 0u) {
+        rc = desktop_utf8_to_wide_opt(subtitle, subtitle_len, BLOOD_DESKTOP_MAX_INPUT_BYTES, &wsub, NULL);
+    }
+    if (rc != BLOOD_DESKTOP_OK) {
+        free(wtitle); free(wbody); free(wsub);
+        return rc;
+    }
+
+    AcquireSRWLockExclusive(&g_notif_lock);
+    if (!g_notif_hwnd) {
+        g_notif_hwnd = CreateWindowExW(0u, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    }
+    HWND hwnd = g_notif_hwnd;
+    if (!hwnd) {
+        ReleaseSRWLockExclusive(&g_notif_lock);
+        free(wtitle); free(wbody); free(wsub);
+        return BLOOD_DESKTOP_ERR_FAILED;
+    }
+    if (has_identifier != 0u) {
+        desktop_notif_copy_utf8(g_notif_last_id, sizeof(g_notif_last_id), identifier, identifier_len);
+    } else {
+        g_notif_last_id[0] = '\0';
+    }
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = 0x5358u;
+    nid.uFlags = NIF_ICON | NIF_INFO;
+    HICON icon = (HICON)LoadImageW(
+        GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR
+    );
+    bool owns = icon != NULL;
+    if (!icon) icon = LoadIconW(NULL, IDI_APPLICATION);
+    nid.hIcon = icon;
+    nid.hBalloonIcon = icon;
+    nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+    if (wtitle) wcsncpy_s(nid.szInfoTitle, sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]), wtitle, _TRUNCATE);
+    if (wsub && wbody) {
+        _snwprintf_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), _TRUNCATE, L"%ls - %ls", wsub, wbody);
+    } else if (wbody) {
+        wcsncpy_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wbody, _TRUNCATE);
+    } else if (wsub) {
+        wcsncpy_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wsub, _TRUNCATE);
+    }
+    BOOL ok = Shell_NotifyIconW(g_notif_active ? NIM_MODIFY : NIM_ADD, &nid);
+    if (ok) g_notif_active = true;
+    ReleaseSRWLockExclusive(&g_notif_lock);
+
+    if (owns && icon) DestroyIcon(icon);
+    free(wtitle); free(wbody); free(wsub);
+    return ok ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
 }
 
 int32_t blood_ui_desktop_dismiss_notification(const uint8_t *identifier, uint64_t identifier_len) {
     if (identifier_len == 0u || !desktop_validate_utf8_no_nul(identifier, identifier_len, BLOOD_DESKTOP_MAX_INPUT_BYTES)) {
         return BLOOD_DESKTOP_ERR_INVALID_ARG;
     }
-    // Windows toast notifications require an AppUserModelID and host HWND / TrayHost.
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    char want[256];
+    desktop_notif_copy_utf8(want, sizeof(want), identifier, identifier_len);
+    AcquireSRWLockExclusive(&g_notif_lock);
+    if (g_notif_active && g_notif_hwnd && (g_notif_last_id[0] == '\0' || strcmp(g_notif_last_id, want) == 0)) {
+        NOTIFYICONDATAW nid;
+        memset(&nid, 0, sizeof(nid));
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = g_notif_hwnd;
+        nid.uID = 0x5358u;
+        (void)Shell_NotifyIconW(NIM_DELETE, &nid);
+        g_notif_active = false;
+        g_notif_last_id[0] = '\0';
+    }
+    ReleaseSRWLockExclusive(&g_notif_lock);
+    return BLOOD_DESKTOP_OK;
 }
 
 int32_t blood_ui_desktop_poll_notification_click(uint64_t *out_token, uint64_t *out_len) {
@@ -1385,8 +1469,25 @@ int32_t blood_ui_desktop_poll_notification_click(uint64_t *out_token, uint64_t *
     }
     *out_token = 0u;
     *out_len = 0u;
-    // Windows toast click activation requires an AppUserModelID and host HWND / TrayHost.
-    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+    char id_copy[256] = { 0 };
+    bool has = false;
+    AcquireSRWLockExclusive(&g_notif_lock);
+    if (g_notif_head != g_notif_tail) {
+        strncpy_s(id_copy, sizeof(id_copy), g_notif_clicks[g_notif_head], _TRUNCATE);
+        g_notif_head = (g_notif_head + 1u) % BLOOD_DESKTOP_NOTIF_CLICK_CAP;
+        has = true;
+    }
+    ReleaseSRWLockExclusive(&g_notif_lock);
+    if (!has) return BLOOD_DESKTOP_OK;
+    size_t len = strlen(id_copy);
+    if (len == 0u) return BLOOD_DESKTOP_OK;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) return BLOOD_DESKTOP_ERR_FAILED;
+    memcpy(buf, id_copy, len);
+    if (!desktop_slot_store_owned(buf, len, BLOOD_DESKTOP_MAX_INPUT_BYTES, out_token, out_len)) {
+        return BLOOD_DESKTOP_ERR_FAILED;
+    }
+    return BLOOD_DESKTOP_OK;
 }
 
 // FORK PATCH: #11: every clipboard format, clear and change number.

@@ -1677,3 +1677,47 @@ test "Windows shell wires screen capture, picking cover windows, and right/middl
         }
     }
 }
+
+// FORK PATCH: #26
+test "Windows tray wires Shell_NotifyIconW, popup menu, and taskbar recovery" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let tr: str = std.sys.Fs.read_text("pkg/ui/win/tray_win.c")?
+        let pkg: str = std.sys.Fs.read_text("pkg/ui/package.blood")?
+        assert pkg.contains("\"win/tray_win.c\"")
+        assert pkg.contains("\"shell32\"")
+        for sym in [
+            "blood_ui_tray_open(",
+            "blood_ui_tray_set_tooltip(",
+            "blood_ui_tray_set_menu(",
+            "blood_ui_tray_poll(",
+            "blood_ui_tray_close(",
+            "Shell_NotifyIconW(NIM_ADD",
+            "Shell_NotifyIconW(NIM_MODIFY",
+            "Shell_NotifyIconW(NIM_DELETE",
+            "TrackPopupMenuEx(",
+            "WM_CANCELMODE",
+            "SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0)",
+            "InterlockedExchange(&t->init_ok, 1L)",
+            "WaitForSingleObject(t->thread, INFINITE)",
+            "0xD800u",
+            "TaskbarCreated",
+            "MAKEINTRESOURCEW(1)",
+        ] {
+            assert tr.contains(sym)
+        }
+    }
+}
+
+// FORK PATCH: #28
+test "Windows notifications reuse live tray or persistent hidden icon" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let tr: str = std.sys.Fs.read_text("pkg/ui/win/tray_win.c")?
+        let dk: str = std.sys.Fs.read_text("pkg/ui/desktop/win/desktop_win.c")?
+        assert tr.contains("blood_ui_notify(")
+        assert tr.contains("WM_APP_TRAY_NOTIFY")
+        assert tr.contains("NIF_INFO")
+        assert tr.contains("g_notif_added")
+        assert tr.contains("wtray_cleanup_standalone_notify")
+        assert dk.contains("Shell_NotifyIconW(g_notif_active ? NIM_MODIFY : NIM_ADD")
+    }
+}
