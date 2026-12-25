@@ -34,9 +34,45 @@
 #include <stdio.h> // FORK PATCH: #11
 #include <stdlib.h>
 #include <string.h>
-#include <wchar.h>
 
 #include "../desktop_abi.h"
+
+// FORK PATCH: #31 (anomalyco/blood#214): avoid <wchar.h>, which pulls in Clang intrin.h __asm__ on MSVC x86_64.
+static size_t desktop_wcslen(const wchar_t *s) {
+    size_t n = 0;
+    while (s && s[n] != L'\0') n++;
+    return n;
+}
+static bool desktop_wmem_has_nul(const wchar_t *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == L'\0') return true;
+    }
+    return false;
+}
+static void desktop_wcsncpy_trunc(wchar_t *dst, size_t cap, const wchar_t *src) {
+    if (!dst || cap == 0u) return;
+    size_t i = 0;
+    if (src) {
+        while (i + 1u < cap && src[i] != L'\0') {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    dst[i] = L'\0';
+}
+static void desktop_wcs_join_trunc(wchar_t *dst, size_t cap, const wchar_t *a, const wchar_t *b) {
+    if (!dst || cap == 0u) return;
+    size_t i = 0;
+    const wchar_t *parts[3] = { a, L" - ", b };
+    for (int p = 0; p < 3; p++) {
+        const wchar_t *s = parts[p];
+        if (!s) continue;
+        for (size_t j = 0; s[j] != L'\0' && i + 1u < cap; j++) {
+            dst[i++] = s[j];
+        }
+    }
+    dst[i] = L'\0';
+}
 
 #ifndef MB_ERR_INVALID_CHARS
 #define MB_ERR_INVALID_CHARS 0x00000008u
@@ -220,7 +256,7 @@ typedef struct {
 
 static bool desktop_buf_append_path_wide(desktop_buf_t *b, const wchar_t *wpath, size_t wlen) {
     if (wpath == NULL || wlen == 0u || wlen > (size_t)INT_MAX) return false;
-    if (wmemchr(wpath, L'\0', wlen) != NULL) return false;
+    if (desktop_wmem_has_nul(wpath, wlen)) return false;
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wpath, (int)wlen, NULL, 0, NULL, NULL);
     if (n <= 0 || (uint64_t)n > BLOOD_DESKTOP_MAX_INPUT_BYTES) return false;
 
@@ -914,7 +950,7 @@ int32_t blood_ui_desktop_open_files(
             CoTaskMemFree(wpath);
             goto cleanup_com;
         }
-        bool ok = desktop_buf_append_path_wide(&encoded, wpath, wcslen(wpath));
+        bool ok = desktop_buf_append_path_wide(&encoded, wpath, desktop_wcslen(wpath));
         CoTaskMemFree(wpath);
         if (!ok) goto cleanup_com;
     }
@@ -1019,7 +1055,7 @@ int32_t blood_ui_desktop_save_file(
         CoTaskMemFree(wpath);
         goto cleanup_com;
     }
-    bool ok = desktop_buf_append_path_wide(&encoded, wpath, wcslen(wpath)) && encoded.len > 0u;
+    bool ok = desktop_buf_append_path_wide(&encoded, wpath, desktop_wcslen(wpath)) && encoded.len > 0u;
     CoTaskMemFree(wpath);
     if (!ok) goto cleanup_com;
 
@@ -1425,13 +1461,13 @@ int32_t blood_ui_desktop_notify(
     nid.hIcon = icon;
     nid.hBalloonIcon = icon;
     nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-    if (wtitle) wcsncpy_s(nid.szInfoTitle, sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]), wtitle, _TRUNCATE);
+    if (wtitle) desktop_wcsncpy_trunc(nid.szInfoTitle, sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]), wtitle);
     if (wsub && wbody) {
-        _snwprintf_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), _TRUNCATE, L"%ls - %ls", wsub, wbody);
+        desktop_wcs_join_trunc(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wsub, wbody);
     } else if (wbody) {
-        wcsncpy_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wbody, _TRUNCATE);
+        desktop_wcsncpy_trunc(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wbody);
     } else if (wsub) {
-        wcsncpy_s(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wsub, _TRUNCATE);
+        desktop_wcsncpy_trunc(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]), wsub);
     }
     BOOL ok = Shell_NotifyIconW(g_notif_active ? NIM_MODIFY : NIM_ADD, &nid);
     if (ok) g_notif_active = true;
