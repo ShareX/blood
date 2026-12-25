@@ -19,6 +19,7 @@
 #include "third_party/cursor-shape-v1-client-protocol.h"
 #include "third_party/relative-pointer-unstable-v1-client-protocol.h" // FORK PATCH: #18
 #include "third_party/xdg-foreign-unstable-v2-client-protocol.h" // FORK PATCH: #20
+#include "third_party/xdg-activation-v1-client-protocol.h" // FORK PATCH: #27
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -165,6 +166,7 @@ typedef struct LinuxShell {
     int32_t               wl_buffer_scale;
     bool                  wl_scale_pending; // a new buffer scale waits for a buffer that fits it
     struct xdg_wm_base   *xdg_base;
+    struct xdg_activation_v1 *xdg_act; // FORK PATCH: #27
     struct zxdg_decoration_manager_v1 *deco_mgr;
     struct zxdg_toplevel_decoration_v1 *deco;
     struct wl_seat       *wl_seat;
@@ -277,6 +279,14 @@ typedef struct LinuxShell {
     xcb_font_t        x11_cursor_font;
     bool              x11_cursor_font_failed;
     xcb_cursor_t      x11_cursors[UI_CURSOR_RESIZE_NS + 1u];
+    // FORK PATCH: #29: X11 global hotkey grabs on s->xroot.
+    struct {
+        bool     used;
+        uint32_t id;
+        uint8_t  keycode;
+        uint16_t x11_mods;
+        uint32_t ui_mods;
+    } x11_hotkeys[64];
 
     pthread_mutex_t mu;
     bool            mu_init;
@@ -367,6 +377,7 @@ UI_LINUX_INTERNAL void     wayland_request_frame(LinuxShell *s);
 UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_raise(LinuxShell *s); // FORK PATCH: #27
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 // FORK PATCH: #4: multi-display enumeration, connector name, and per-display fullscreen.
 UI_LINUX_INTERNAL uint64_t wayland_set_fullscreen_on(LinuxShell *s, bool enable, uint64_t display_index);
@@ -399,6 +410,9 @@ UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
 UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
 UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
 UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_raise(LinuxShell *s); // FORK PATCH: #27
+UI_LINUX_INTERNAL uint64_t x11_register_hotkey(LinuxShell *s, uint32_t id, uint32_t key_code, uint32_t mods); // FORK PATCH: #29
+UI_LINUX_INTERNAL uint64_t x11_unregister_hotkey(LinuxShell *s, uint32_t id); // FORK PATCH: #29
 UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
 // FORK PATCH: #4: multi-display enumeration, connector name, and per-display fullscreen.

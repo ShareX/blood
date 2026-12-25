@@ -2781,6 +2781,36 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
     return 1uLL;
 }
 
+// FORK PATCH: #27: raise and focus a window, including one that is already visible or minimized.
+uint64_t blood_ui_raise(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || s->headless || !s->hwnd) return 0uLL;
+    if (s->hidden) {
+        s->hidden = false;
+        ShowWindow(s->hwnd, s->no_key ? SW_SHOWNOACTIVATE : SW_SHOW);
+    } else if (IsIconic(s->hwnd)) {
+        ShowWindow(s->hwnd, SW_RESTORE);
+    }
+    if (!s->no_key) {
+        take_foreground(s->hwnd);
+    } else {
+        (void)SetWindowPos(s->hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    UpdateWindow(s->hwnd);
+    return 1uLL;
+}
+
+// FORK PATCH: #29: Windows uses RegisterHotKey directly, not X11 or Linux desktop portal.
+uint64_t blood_ui_is_x11_window(uint64_t host) { (void)host; return 0uLL; }
+uint64_t blood_ui_portal_shortcuts_open(void) { return 0uLL; }
+uint64_t blood_ui_portal_shortcuts_bind(uint64_t handle, const uint8_t *encoded, uint64_t encoded_len) {
+    (void)handle; (void)encoded; (void)encoded_len; return 0uLL;
+}
+uint64_t blood_ui_portal_shortcuts_poll(uint64_t handle, uint8_t *out_id, uint64_t out_cap) {
+    (void)handle; (void)out_id; (void)out_cap; return 0uLL;
+}
+void blood_ui_portal_shortcuts_close(uint64_t handle) { (void)handle; }
+
 // 4b. blood_ui_set_title
 uint64_t blood_ui_set_title(uint64_t host, const uint8_t *title, uint64_t title_len) {
     BORROW_SHELL(s, host);

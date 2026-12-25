@@ -28,7 +28,7 @@ Package {
         // when their headers exist via `__has_include`. `optional=<lib>` allowlists `.deplibs`
         // entries without forcing `-l<lib>` on headless builds where the headers/libs are absent.
         linux: Link {
-            c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c", "linux/screen_linux.c", "linux/input_linux.c", "linux/tray_linux.c"]
+            c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c", "linux/screen_linux.c", "linux/input_linux.c", "linux/tray_linux.c", "linux/global_shortcuts_linux.c"]
             include_dirs: ["linux", "linux/third_party", "mac"]
             // FORK PATCH: #20. D-Bus keeps its headers in two folders of its own; without them a
             // Linux program is built without portal screenshots (#10) and file dialogs.

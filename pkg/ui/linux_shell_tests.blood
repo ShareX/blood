@@ -8708,6 +8708,22 @@ int main(void) {
     }
 }
 
+// FORK PATCH: #27
+test "Linux shell wires Wayland xdg_activation_v1 and X11 _NET_ACTIVE_WINDOW raise" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let wl = std.sys.Fs.read_text("pkg/ui/linux/wayland_linux.c")?
+        let x11 = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
+        let sh = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+        let pr = std.sys.Fs.read_text("pkg/ui/linux/protocols_linux.c")?
+        assert wl.contains("xdg_activation_v1_activate(")
+        assert x11.contains("_NET_ACTIVE_WINDOW")
+        assert x11.contains("XCB_STACK_MODE_ABOVE")
+        assert sh.contains("blood_ui_raise(")
+        assert pr.contains("xdg-activation-v1-protocol.c")
+    }
+}
+
 // FORK PATCH: #28
 test "Linux desktop notifications clamp UTF-8 cleanly and talk to org.freedesktop.Notifications" {
     if std.os.target_os() != 0u8 { return }
@@ -8775,6 +8791,186 @@ int main(void) {
     atomic_store(&g_n_stop, true);
     pthread_join(th, NULL);
     if (ok != 1uLL || atomic_load(&g_n_seen) != 1) return 2;
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let argv: Vec<str> = [
+            cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror",
+            "-I.", "-Ipkg/ui", "-Ipkg/ui/linux",
+            "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include",
+            cpath, "-ldbus-1", "-lpthread",
+            "-o", bpath.clone(),
+        ]
+        let built = run(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run(["dbus-run-session", "--", bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
+
+// FORK PATCH: #29
+test "Linux X11 key grabs and GlobalShortcuts portal validate paths and UTF-8" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let x11 = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
+        let sh = std.sys.Fs.read_text("pkg/ui/linux/shell_linux.c")?
+        assert x11.contains("xcb_grab_key_checked(")
+        assert x11.contains("UI_EV_HOTKEY")
+        assert sh.contains("blood_ui_is_x11_window(")
+
+        let td = std.r#test.TempDir.with_prefix("ui_portal_gs")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("portal_gs_test.c")?
+        let bpath = td.join("portal_gs_test")?
+        let src = r#"
+#include "pkg/ui/linux/global_shortcuts_linux.c"
+#include <dbus/dbus.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+static atomic_bool g_srv_stop = false;
+static atomic_bool g_srv_ready = false;
+static atomic_int  g_bound_count = 0;
+
+static void send_resp(DBusConnection *bus, const char *req_path, const char *sess_path) {
+    DBusMessage *sig = dbus_message_new_signal(req_path, "org.freedesktop.portal.Request", "Response");
+    if (!sig) return;
+    DBusMessageIter it, dict;
+    uint32_t code = 0u;
+    dbus_message_iter_init_append(sig, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT32, &code);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+    if (sess_path) {
+        DBusMessageIter e, v;
+        const char *k = "session_handle";
+        dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &e);
+        dbus_message_iter_append_basic(&e, DBUS_TYPE_STRING, &k);
+        dbus_message_iter_open_container(&e, DBUS_TYPE_VARIANT, "s", &v);
+        dbus_message_iter_append_basic(&v, DBUS_TYPE_STRING, &sess_path);
+        dbus_message_iter_close_container(&e, &v);
+        dbus_message_iter_close_container(&dict, &e);
+    }
+    dbus_message_iter_close_container(&it, &dict);
+    dbus_connection_send(bus, sig, NULL);
+    dbus_connection_flush(bus);
+    dbus_message_unref(sig);
+}
+
+static void *mock_portal_thread(void *arg) {
+    (void)arg;
+    DBusError err;
+    dbus_error_init(&err);
+    DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SESSION, &err);
+    if (!bus) return NULL;
+    dbus_connection_set_exit_on_disconnect(bus, FALSE);
+    dbus_bus_request_name(bus, "org.freedesktop.portal.Desktop", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+    atomic_store(&g_srv_ready, true);
+    const char *sess_path = "/org/freedesktop/portal/desktop/session/mock/s1";
+    int create_calls = 0;
+    while (!atomic_load(&g_srv_stop)) {
+        dbus_connection_read_write(bus, 20);
+        DBusMessage *m;
+        while ((m = dbus_connection_pop_message(bus)) != NULL) {
+            if (dbus_message_is_method_call(m, "org.freedesktop.portal.GlobalShortcuts", "CreateSession")) {
+                create_calls++;
+                if (create_calls == 1) {
+                    DBusMessage *err_rep = dbus_message_new_error(m, "org.freedesktop.DBus.Error.NotSupported", "no portal");
+                    dbus_connection_send(bus, err_rep, NULL);
+                    dbus_connection_flush(bus);
+                    dbus_message_unref(err_rep);
+                } else if (create_calls == 2) {
+                    // Regression: invalid D-Bus object path in session_handle must be rejected cleanly.
+                    const char *rpath = "/org/freedesktop/portal/desktop/request/mock/r_bad";
+                    DBusMessage *rep = dbus_message_new_method_return(m);
+                    dbus_message_append_args(rep, DBUS_TYPE_OBJECT_PATH, &rpath, DBUS_TYPE_INVALID);
+                    dbus_connection_send(bus, rep, NULL);
+                    dbus_connection_flush(bus);
+                    dbus_message_unref(rep);
+                    send_resp(bus, rpath, "not/valid//dbus-path");
+                } else {
+                    const char *rpath = "/org/freedesktop/portal/desktop/request/mock/r1";
+                    DBusMessage *rep = dbus_message_new_method_return(m);
+                    dbus_message_append_args(rep, DBUS_TYPE_OBJECT_PATH, &rpath, DBUS_TYPE_INVALID);
+                    dbus_connection_send(bus, rep, NULL);
+                    dbus_connection_flush(bus);
+                    dbus_message_unref(rep);
+                    send_resp(bus, rpath, sess_path);
+                }
+            } else if (dbus_message_is_method_call(m, "org.freedesktop.portal.GlobalShortcuts", "BindShortcuts")) {
+                DBusMessageIter it, arr;
+                int cnt = 0;
+                if (dbus_message_iter_init(m, &it) && dbus_message_iter_next(&it) &&
+                    dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+                    dbus_message_iter_recurse(&it, &arr);
+                    while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRUCT) { cnt++; dbus_message_iter_next(&arr); }
+                }
+                atomic_store(&g_bound_count, cnt);
+                const char *rpath = "/org/freedesktop/portal/desktop/request/mock/r2";
+                DBusMessage *rep = dbus_message_new_method_return(m);
+                dbus_message_append_args(rep, DBUS_TYPE_OBJECT_PATH, &rpath, DBUS_TYPE_INVALID);
+                dbus_connection_send(bus, rep, NULL);
+                dbus_connection_flush(bus);
+                dbus_message_unref(rep);
+                send_resp(bus, rpath, NULL);
+                // Emit Activated("h1")
+                DBusMessage *act = dbus_message_new_signal("/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.GlobalShortcuts", "Activated");
+                DBusMessageIter ai, ad;
+                const char *id = "h1";
+                uint64_t ts = 123uLL;
+                dbus_message_iter_init_append(act, &ai);
+                dbus_message_iter_append_basic(&ai, DBUS_TYPE_OBJECT_PATH, &sess_path);
+                dbus_message_iter_append_basic(&ai, DBUS_TYPE_STRING, &id);
+                dbus_message_iter_append_basic(&ai, DBUS_TYPE_UINT64, &ts);
+                dbus_message_iter_open_container(&ai, DBUS_TYPE_ARRAY, "{sv}", &ad);
+                dbus_message_iter_close_container(&ai, &ad);
+                dbus_connection_send(bus, act, NULL);
+                dbus_connection_flush(bus);
+                dbus_message_unref(act);
+            }
+            dbus_message_unref(m);
+        }
+    }
+    dbus_connection_close(bus);
+    dbus_connection_unref(bus);
+    return NULL;
+}
+
+int main(void) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, mock_portal_thread, NULL) != 0) return 1;
+    for (int i = 0; i < 100 && !atomic_load(&g_srv_ready); i++) {
+        struct timespec ts = { 0, 10000000L };
+        nanosleep(&ts, NULL);
+    }
+    // 1. D-Bus error before filter registration must return 0 cleanly without aborting.
+    if (blood_ui_portal_shortcuts_open() != 0uLL) return 10;
+    // 2. Invalid session_handle object path must return 0 cleanly without aborting.
+    if (blood_ui_portal_shortcuts_open() != 0uLL) return 11;
+    // 3. Valid session opens and binds shortcuts including a >255-byte multi-byte UTF-8 description.
+    uint64_t h = blood_ui_portal_shortcuts_open();
+    if (h == 0uLL) return 2;
+    char spec[512];
+    size_t sp = (size_t)snprintf(spec, sizeof(spec), "h1\tCTRL+Print\t");
+    for (int k = 0; k < 70 && sp + 4u < sizeof(spec) - 32u; k++) {
+        spec[sp++] = (char)0xF0; spec[sp++] = (char)0x9F; spec[sp++] = (char)0x93; spec[sp++] = (char)0xB8;
+    }
+    sp += (size_t)snprintf(spec + sp, sizeof(spec) - sp, "\nh2\tPrint\tFull screen\n");
+    if (blood_ui_portal_shortcuts_bind(h, (const uint8_t *)spec, sp) != 1uLL) return 3;
+    if (atomic_load(&g_bound_count) != 2) return 4;
+    uint8_t out[64] = { 0 };
+    uint64_t n = 0uLL;
+    for (int i = 0; i < 50 && n == 0uLL; i++) {
+        n = blood_ui_portal_shortcuts_poll(h, out, sizeof(out));
+        if (n == 0uLL) { struct timespec ts = { 0, 20000000L }; nanosleep(&ts, NULL); }
+    }
+    blood_ui_portal_shortcuts_close(h);
+    atomic_store(&g_srv_stop, true);
+    pthread_join(th, NULL);
+    if (n != 2uLL || memcmp(out, "h1", 2) != 0) return 5;
     return 0;
 }
 "#
