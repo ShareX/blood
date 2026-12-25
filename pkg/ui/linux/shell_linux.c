@@ -2107,6 +2107,7 @@ void blood_ui_set_logical_size(uint64_t host, uint32_t w_pt, uint32_t h_pt) {
     s->w_pt = w_pt;
     s->h_pt = h_pt;
     configure_x11_window_size(s);
+    if (s->kind == UI_SURFACE_WAYLAND) wayland_commit_layer_size(s); // FORK PATCH: #13
     resize_gpu_for_shell(s);
     pthread_mutex_lock(&s->mu);
     linux_patch_synthetic_resize_locked(host, s);
@@ -2148,6 +2149,7 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0uLL;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_overlay_hits(s, rects, rects_len); // FORK PATCH: #15
     return 1uLL;
 }
 
@@ -2353,13 +2355,36 @@ uint64_t blood_ui_panel_has_key_focus(uint64_t host) {
 
 uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
     BORROW_SHELL(s, host);
-    return s && !s->dead && s->kind == UI_SURFACE_XCB && xy_out && xy_cap >= 2
-        && x11_panel_origin(s, xy_out);
+    if (!s || s->dead || !xy_out || xy_cap < 2) return 0u;
+    if (s->kind == UI_SURFACE_XCB) return x11_panel_origin(s, xy_out);
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_panel_origin(s, xy_out); // FORK PATCH: #13
+    return 0u;
 }
 
 uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
     BORROW_SHELL(s, host);
-    return s && !s->dead && s->kind == UI_SURFACE_XCB && x11_set_panel_origin(s, x, y);
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_XCB) {
+        s->panel_move.on = false; // FORK PATCH: #18: programmatic move ends any pointer drag.
+        return x11_set_panel_origin(s, x, y);
+    }
+    if (s->kind != UI_SURFACE_WAYLAND) return 0u;
+    // FORK PATCH: #18: this ends a move by the pointer; one still on its way goes here instead.
+    s->panel_move.on = false;
+    if (s->panel_move.cb && isfinite(x) && isfinite(y)) {
+        s->panel_move.want_x = (int32_t)lroundf(fminf(fmaxf(x, -100000.0f), 100000.0f));
+        s->panel_move.want_y = (int32_t)lroundf(fminf(fmaxf(y, -100000.0f), 100000.0f));
+        return 1u;
+    }
+    float was[2], now[2];
+    bool known = wayland_panel_origin(s, was);
+    if (!wayland_set_panel_origin(s, x, y)) return 0u; // FORK PATCH: #13
+    // No motion comes when the panel moves under a pointer that rests.
+    if (known && s->ptr_inside && wayland_panel_origin(s, now)) {
+        s->ptr_x -= (now[0] - was[0]) / (double)ui_scale_of(s);
+        s->ptr_y -= (now[1] - was[1]) / (double)ui_scale_of(s);
+    }
+    return 1u;
 }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }

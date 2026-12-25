@@ -8271,3 +8271,170 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+
+// FORK PATCH: #13, #14, #15, #16, #18
+test "Wayland button bit mapping and layer panel helpers handle guards cleanly" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cflags = match pkg_flags("--cflags")? { Option.Some { value } => value, Option.None => return }
+        let libs = match pkg_flags("--libs")? { Option.Some { value } => value, Option.None => return }
+        let td = std.r#test.TempDir.with_prefix("ui_wl_pin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("probe.c")?
+        let bpath = td.join("probe.bin")?
+        let src = r#"#include "pkg/ui/linux/shell_linux.c"
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/socket.h>
+
+int main(void) {
+    // Patch #14: pointer button bit packing matches ui.engine.BUTTON_SHIFT (16).
+    if (wayland_button_bits(0x110u) != 0u) return 1;
+    if (wayland_button_bits(0x111u) != (1u << 16)) return 2;
+    if (wayland_button_bits(0x112u) != (2u << 16)) return 3;
+    if (wayland_button_bits(0x113u) != UINT32_MAX) return 4;
+
+    // Patch #13: guards reject NULL, non-panel, and non-layer-surface shells.
+    LinuxShell s;
+    memset(&s, 0, sizeof(s));
+    float xy[2] = { -1.0f, -1.0f };
+    if (wayland_panel_origin(NULL, xy)) return 5;
+    if (wayland_panel_origin(&s, xy)) return 6;
+    if (wayland_set_panel_origin(&s, 10.0f, 20.0f)) return 7;
+    s.is_panel = true;
+    if (wayland_panel_origin(&s, xy)) return 8;
+    if (wayland_set_panel_origin(&s, NAN, 0.0f)) return 9;
+    if (wayland_set_panel_origin(&s, 10.0f, 20.0f)) return 10;
+
+    // Patch #16: same guards, and no unknown mode.
+    if (wayland_set_layer_keyboard(NULL, 2u) || wayland_set_layer_keyboard(&s, 2u)) return 13;
+
+    // Patches #13, #15 and #16: a hidden panel keeps the request and commits nothing; a shown
+    // one sends it. The other end of the socket stands in for the compositor.
+    int ends[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ends) != 0) return 14;
+    LinuxShell p;
+    memset(&p, 0, sizeof(p));
+    WaylandRegistry reg;
+    memset(&reg, 0, sizeof(reg));
+    p.is_panel = true;
+    p.scale = 1.0f;
+    p.w_pt = 100u;
+    p.h_pt = 50u;
+    p.wl_dpy = wl_display_connect_to_fd(ends[0]);
+    if (!p.wl_dpy) return 15;
+    p.wl_reg = wl_display_get_registry(p.wl_dpy);
+    wl_registry_set_user_data(p.wl_reg, &reg);
+    p.wl_comp = wl_registry_bind(p.wl_reg, 1u, &wl_compositor_interface, 4u);
+    p.wl_surf = wl_compositor_create_surface(p.wl_comp);
+    reg.shell = &p;
+    reg.manager = wl_registry_bind(p.wl_reg, 2u, &zwlr_layer_shell_v1_interface, 4u);
+    reg.surface = zwlr_layer_shell_v1_get_layer_surface(reg.manager, p.wl_surf, NULL, 2u, "t");
+    wl_display_flush(p.wl_dpy);
+    char sink[4096];
+    while (recv(ends[1], sink, sizeof(sink), 0) > 0) {}
+    if (!wayland_set_panel_origin(&p, 10.0f, 20.0f) || !wayland_set_layer_keyboard(&p, 2u)) return 16;
+    p.w_pt = 200u;
+    wayland_commit_layer_size(&p);
+    wl_display_flush(p.wl_dpy);
+    if (recv(ends[1], sink, sizeof(sink), 0) > 0) return 17;
+    if (reg.request.left != 10 || reg.request.top != 20 || reg.request.keyboard != 2u) return 18;
+    if (!wayland_panel_origin(&p, xy) || xy[0] != 10.0f || xy[1] != 20.0f) return 19;
+    p.configured = true;
+    if (!wayland_set_layer_keyboard(&p, 0u) || recv(ends[1], sink, sizeof(sink), 0) <= 0) return 20;
+    if (!wayland_set_panel_origin(&p, 11.0f, 20.0f) || recv(ends[1], sink, sizeof(sink), 0) <= 0) return 21;
+    if (wayland_set_layer_keyboard(&p, 3u)) return 22;
+    // Patch #16 review fixes: NoKey panels refuse non-None without mutating state,
+    // scale-pending defers wl_surface_commit, and v3 layer-shell refuses OnDemand.
+    p.no_key = true;
+    if (wayland_set_layer_keyboard(&p, 1u) || wayland_set_layer_keyboard(&p, 2u)) return 31;
+    if (reg.request.keyboard != 0u || recv(ends[1], sink, sizeof(sink), 0) > 0) return 32;
+    p.no_key = false;
+    p.wl_scale_pending = true;
+    if (!wayland_set_layer_keyboard(&p, 1u) || reg.request.keyboard != 1u) return 33;
+    while (recv(ends[1], sink, sizeof(sink), 0) > 0) {}
+    p.wl_scale_pending = false;
+    struct zwlr_layer_shell_v1 *mgr3 = wl_registry_bind(p.wl_reg, 2u, &zwlr_layer_shell_v1_interface, 3u);
+    struct zwlr_layer_surface_v1 *surf3 = zwlr_layer_shell_v1_get_layer_surface(mgr3, p.wl_surf, NULL, 2u, "t3");
+    struct zwlr_layer_surface_v1 *saved_surf = reg.surface;
+    reg.surface = surf3;
+    wl_display_flush(p.wl_dpy);
+    while (recv(ends[1], sink, sizeof(sink), 0) > 0) {}
+    if (wayland_set_layer_keyboard(&p, 2u) || reg.request.keyboard != 1u || recv(ends[1], sink, sizeof(sink), 0) > 0) return 34;
+    reg.surface = saved_surf;
+    zwlr_layer_surface_v1_destroy(surf3);
+    zwlr_layer_shell_v1_destroy(mgr3);
+    wl_display_flush(p.wl_dpy);
+    while (recv(ends[1], sink, sizeof(sink), 0) > 0) {}
+
+    // Patch #18: the panel follows the pointer that holds it, one move at a time.
+    if (wayland_begin_panel_move(NULL) || wayland_begin_panel_move(&p)) return 23;
+    p.ptr_down = true;
+    p.panel_move.grab_x = p.ptr_x = 5.0;
+    p.panel_move.grab_y = p.ptr_y = 5.0;
+    if (!wayland_begin_panel_move(&p) || p.panel_move.cb) return 24;
+    p.panel_move.fixed = false;
+    panel_move_to(&p, 15.0, 5.0);
+    if (!p.panel_move.cb || reg.request.left != 21) return 25;
+    // Still measured from the old place, so it is kept and not sent yet.
+    panel_move_to(&p, 25.0, 6.0);
+    if (reg.request.left != 21 || !wayland_panel_origin(&p, xy) || xy[0] != 31.0f || xy[1] != 21.0f) return 26;
+    panel_move_done(&p, p.panel_move.cb, 0u);
+    if (!p.panel_move.cb || reg.request.left != 31 || reg.request.top != 21) return 27;
+    panel_move_done(&p, p.panel_move.cb, 0u);
+    // The panel moved 20 points right and 1 down under a pointer at rest: 5 - 20 and 5 - 1.
+    if (p.ptr_x != -15.0 || p.ptr_y != 4.0) return 30;
+    // The pointer is back at the point it holds: the panel has arrived.
+    panel_move_to(&p, 5.0, 5.0);
+    if (p.panel_move.cb || reg.request.left != 31) return 28;
+    panel_move_to(&p, 6.0, 5.0);
+    panel_move_cancel(&p);
+    if (p.panel_move.cb || p.panel_move.on) return 29;
+    // With distances from the mouse, the panel follows those and stops where the pointer stops.
+    p.out_n = 1u;
+    p.out_shows[0] = true;
+    p.out_has_log[0] = true;
+    p.out_log_w[0] = 200;
+    p.out_log_h[0] = 100;
+    if (!wayland_set_panel_origin(&p, 10.0f, 20.0f)) return 31;
+    p.panel_move.grab_x = p.panel_move.grab_y = 5.0;
+    if (!wayland_begin_panel_move(&p)) return 32;
+    if (p.panel_move.cb) panel_move_done(&p, p.panel_move.cb, 0u);
+    panel_move_cancel(&p);
+    p.panel_move.rel_x = p.panel_move.rel_y = 0.0;
+    if (!wayland_set_panel_origin(&p, 10.0f, 20.0f) || !wayland_begin_panel_move(&p)) return 33;
+    rel_motion(&p, NULL, 0u, 0u, wl_fixed_from_int(7), wl_fixed_from_int(-3), 0, 0);
+    if (!p.panel_move.rel || !p.panel_move.cb || reg.request.left != 17 || reg.request.top != 17) return 34;
+    ptr_motion(&p, NULL, 0u, wl_fixed_from_int(90), wl_fixed_from_int(90));
+    panel_move_done(&p, p.panel_move.cb, 0u);
+    if (p.panel_move.cb || p.ptr_x != 5.0 || p.ptr_y != 5.0) return 35;
+    rel_motion(&p, NULL, 0u, 0u, wl_fixed_from_int(5000), 0, 0, 0);
+    panel_move_done(&p, p.panel_move.cb, 0u);
+    if (reg.request.left != 194) return 36;
+    rel_motion(&p, NULL, 0u, 0u, wl_fixed_from_int(-9), 0, 0, 0);
+    if (reg.request.left != 185) return 37;
+    panel_move_cancel(&p);
+
+    // Patch #15: guard rejects NULL/dead/missing compositor cleanly.
+    if (wayland_set_overlay_hits(NULL, NULL, 0uLL) != 0uLL) return 11;
+    if (wayland_set_overlay_hits(&s, NULL, 0uLL) != 0uLL) return 12;
+    return 0;
+}
+"#
+        std.sys.write_text(cpath, src)?
+        let argv: Vec<str> = [cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Werror", "-DUI_LINUX_HAS_WGPU=0", "-I.", "-Ipkg/ui", "-Ipkg/ui/linux", "-Ipkg/ui/linux/third_party", "-Ipkg/ui/mac"]
+        for f in cflags { argv.push(f.clone()) }
+        argv.push(cpath)
+        argv.push("pkg/ui/linux/protocols_linux.c")
+        argv.push("pkg/ui/linux/wgpu_linux.c")
+        argv.push("pkg/ui/linux/text_linux.c")
+        argv.push("pkg/ui/linux/a11y_linux.c")
+        for f in libs { argv.push(f.clone()) }
+        for a in ["-lm", "-o", bpath.clone()] { argv.push(a.clone()) }
+        let built = run(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run([bpath])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+    }
+}
