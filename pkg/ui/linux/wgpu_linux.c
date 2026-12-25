@@ -105,6 +105,12 @@ struct UiGpu {
     WGPURenderPipeline  glyph_pso;
     WGPURenderPipeline  stroke_pso;
     WGPURenderPipeline  image_pso;
+    // FORK PATCH: #19: a see-through window's frame, before its pixels are written the way desktops blend them.
+    WGPURenderPipeline  fade_pso;
+    WGPUTexture         fade_tex;
+    WGPUTextureView     fade_view;
+    WGPUBindGroup       fade_bg;
+    bool                fade_failed;
     WGPUBuffer          uni_buf;
     WGPUBuffer          quad_buf;
     WGPUBuffer          glyph_buf;
@@ -439,6 +445,86 @@ static bool probe_device_lost(UiGpu *g) {
     return is_device_lost(g);
 }
 
+// FORK PATCH: #19: the renderer blends in linear light and leaves colour times alpha, then sRGB. Desktops
+// add a window to what is behind it as sRGB, then colour times alpha. Without this step every
+// see-through pixel is too bright: white at half over black shows as 188 and not as 128.
+static const char fade_wgsl[] =
+    "@group(0) @binding(0) var frame: texture_2d<f32>;\n"
+    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n"
+    "  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);\n"
+    "}\n"
+    "@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {\n"
+    "  let c = textureLoad(frame, vec2i(at.xy), 0);\n"
+    "  if (c.a <= 0.0 || c.a >= 1.0) { return c; }\n"
+    "  let l = min(c.rgb / c.a, vec3f(1.0));\n"
+    "  let e = c.a * select(1.055 * pow(l, vec3f(1.0 / 2.4)) - 0.055, l * 12.92, l <= vec3f(0.0031308));\n"
+    "  return vec4f(select(pow((e + 0.055) / 1.055, vec3f(2.4)), e / 12.92, e <= vec3f(0.04045)), c.a);\n"
+    "}\n";
+
+static void drop_fade_frame(UiGpu *g) {
+    if (g->fade_bg) wgpuBindGroupRelease(g->fade_bg);
+    if (g->fade_view) wgpuTextureViewRelease(g->fade_view);
+    if (g->fade_tex) wgpuTextureRelease(g->fade_tex);
+    g->fade_bg = NULL;
+    g->fade_view = NULL;
+    g->fade_tex = NULL;
+}
+
+// Makes the frame that fade_pso reads, in the size of the window. False means: draw straight to the window.
+static bool prepare_fade(UiGpu *g) {
+    if (g->fade_failed || is_device_lost(g)) return false;
+    if (g->view_fmt != WGPUTextureFormat_BGRA8UnormSrgb && g->view_fmt != WGPUTextureFormat_RGBA8UnormSrgb) return false;
+    if (g->fade_tex && wgpuTextureGetWidth(g->fade_tex) == g->px_w && wgpuTextureGetHeight(g->fade_tex) == g->px_h) return true;
+    drop_fade_frame(g);
+    bool failed = false;
+    push_scopes(g);
+    if (!g->fade_pso) {
+        WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+        wgsl.code = sv(fade_wgsl);
+        WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        smd.nextInChain = &wgsl.chain;
+        WGPUShaderModule shader = wgpuDeviceCreateShaderModule(g->device, &smd);
+        WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+        target.format = g->view_fmt;
+        WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+        frag.module = shader;
+        frag.entryPoint = sv("fs");
+        frag.targetCount = 1;
+        frag.targets = &target;
+        WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        desc.vertex.module = shader;
+        desc.vertex.entryPoint = sv("vs");
+        desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        desc.fragment = &frag;
+        if (shader) g->fade_pso = wgpuDeviceCreateRenderPipeline(g->device, &desc);
+        if (shader) wgpuShaderModuleRelease(shader);
+    }
+    if (g->fade_pso) {
+        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+        td.size = (WGPUExtent3D){ g->px_w, g->px_h, 1 };
+        td.format = g->view_fmt;
+        g->fade_tex = wgpuDeviceCreateTexture(g->device, &td);
+        g->fade_view = g->fade_tex ? wgpuTextureCreateView(g->fade_tex, NULL) : NULL;
+    }
+    if (g->fade_view) {
+        WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
+        be.textureView = g->fade_view;
+        WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bgd.layout = wgpuRenderPipelineGetBindGroupLayout(g->fade_pso, 0);
+        bgd.entryCount = 1;
+        bgd.entries = &be;
+        g->fade_bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
+        if (bgd.layout) wgpuBindGroupLayoutRelease(bgd.layout);
+    }
+    pop_scopes(g, &failed);
+    if (!failed && g->fade_bg) return true;
+    drop_fade_frame(g);
+    g->fade_failed = true;
+    fprintf(stderr, "ui wgpu: see-through parts of the window are drawn too bright: no memory for the last step\n");
+    return false;
+}
+
 // Sizes the swapchain (windowed) or the offscreen target (headless) to the window in pixels.
 static bool configure_targets(UiGpu *g) {
     if (is_device_lost(g)) return false;
@@ -458,6 +544,7 @@ static bool configure_targets(UiGpu *g) {
         g->target_tex = wgpuDeviceCreateTexture(g->device, &td);
         g->target_view = g->target_tex ? wgpuTextureCreateView(g->target_tex, NULL) : NULL;
         pop_scopes(g, &failed);
+        if (g->px_w != pw || g->px_h != ph) { if (g->fade_pso) g->fade_failed = false; } // FORK PATCH: #19
         g->px_w = pw; g->px_h = ph;
         if (!failed && g->target_view) return true;
         if (g->target_view) wgpuTextureViewRelease(g->target_view);
@@ -479,6 +566,7 @@ static bool configure_targets(UiGpu *g) {
     cfg.alphaMode = g->alpha_mode;
     cfg.presentMode = WGPUPresentMode_Fifo;
     wgpuSurfaceConfigure(g->surface, &cfg);
+    if (g->px_w != pw || g->px_h != ph) { if (g->fade_pso) g->fade_failed = false; } // FORK PATCH: #19
     g->px_w = pw; g->px_h = ph;
     g->surface_ok = true;
     g->surface_configured = true;
@@ -1417,6 +1505,14 @@ uint64_t ui_gpu_render_scene(
         return 0;
     }
 
+    bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
+                       g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
+    bool fade = transparent && prepare_fade(g); // FORK PATCH: #19
+    if (is_device_lost(g)) {
+        release_unpresented_frame(g, view, frame_tex);
+        return 0;
+    }
+
     // Scope the fixed-size QueueWrite calls after acquire so repeated Timeout/Occluded frames
     // never accumulate pending_writes staging buffers; OOM or loss here latches device_lost.
     bool failed = false;
@@ -1464,10 +1560,8 @@ uint64_t ui_gpu_render_scene(
         return 0;
     }
 
-    bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
-                       g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
     WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    ca.view = view;
+    ca.view = fade ? g->fade_view : view;
     ca.loadOp = WGPULoadOp_Clear;
     ca.storeOp = WGPUStoreOp_Store;
     ca.clearValue = (transparent || g->post_next) ? (WGPUColor){0}
@@ -1499,6 +1593,17 @@ uint64_t ui_gpu_render_scene(
         ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
+    if (fade) { // FORK PATCH: #19
+        ca.view = view;
+        rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
+        if (rp) {
+            wgpuRenderPassEncoderSetPipeline(rp, g->fade_pso);
+            wgpuRenderPassEncoderSetBindGroup(rp, 0, g->fade_bg, 0, NULL);
+            wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+            wgpuRenderPassEncoderEnd(rp);
+            wgpuRenderPassEncoderRelease(rp);
+        }
+    }
     if (g->post_next && !is_device_lost(g)) {
         UiLinuxPostPass fn = g->post_next;
         void *ctx = g->post_ctx;
@@ -1955,6 +2060,8 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
     free(g->quads); free(g->glyphs); free(g->clips); free(g->strokes); free(g->imgs);
     if (g->readback_buf) wgpuBufferRelease(g->readback_buf);
+    drop_fade_frame(g);
+    if (g->fade_pso) wgpuRenderPipelineRelease(g->fade_pso);
     if (g->target_view) wgpuTextureViewRelease(g->target_view);
     if (g->target_tex) wgpuTextureRelease(g->target_tex);
     if (g->frame_bg) wgpuBindGroupRelease(g->frame_bg);

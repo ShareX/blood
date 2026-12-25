@@ -6063,6 +6063,60 @@ int main(void) {
     }
 }
 
+// FORK PATCH: #19
+test "a see-through Linux window leaves the pixels that a desktop blends" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe = r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <stdlib.h>
+#include "pkg/ui/linux/wgpu_linux.c"
+
+static uint8_t px[16 * 16 * 4];
+static bool near(uint32_t x, int b, int gr, int r, int a) {
+    const uint8_t *p = px + (8u * 16u + x) * 4u;
+    return abs(p[0] - b) <= 1 && abs(p[1] - gr) <= 1 && abs(p[2] - r) <= 1 && abs(p[3] - a) <= 1;
+}
+
+int main(void) {
+    UiGpu *g = ui_gpu_create(NULL, 16, 16, 1.0f);
+    assert(g);
+    // White at half, orange at full, dark grey at a quarter, and nothing.
+    QuadInst q[3] = {
+        { .rect = { 0, 0, 4, 16 }, .fill = { 0.5f, 0.5f, 0.5f, 0.5f } },
+        { .rect = { 4, 0, 4, 16 }, .fill = { 1.0f, srgb_to_lin(165), 0.0f, 1.0f } },
+        { .rect = { 8, 0, 4, 16 }, .fill = { srgb_to_lin(64) * 0.25f, srgb_to_lin(64) * 0.25f, srgb_to_lin(64) * 0.25f, 0.25f } },
+    };
+    for (int size = 0; size < 2; size++) {
+        g->alpha_mode = WGPUCompositeAlphaMode_Premultiplied;
+        assert(ui_gpu_render_scene(g, NULL, 0, q, 3, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) > 0);
+        assert(ui_gpu_read_pixels(g, px, sizeof(px)) == sizeof(px));
+        assert(near(2, 128, 128, 128, 128));
+        assert(near(6, 0, 165, 255, 255));
+        assert(near(10, 16, 16, 16, 64));
+        assert(near(14, 0, 0, 0, 0));
+        // The step follows the size of the window.
+        ui_gpu_resize(g, 32, 8, 1.0f);
+        assert(ui_gpu_render_scene(g, NULL, 0, q, 3, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) > 0);
+        assert(wgpuTextureGetWidth(g->fade_tex) == 32u && wgpuTextureGetHeight(g->fade_tex) == 8u);
+        ui_gpu_resize(g, 16, 16, 1.0f);
+    }
+    ui_gpu_destroy(g);
+
+    // A window that is not see-through does without it.
+    g = ui_gpu_create(NULL, 16, 16, 1.0f);
+    assert(g && ui_gpu_render_scene(g, NULL, 0, q, 3, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) > 0);
+    assert(!g->fade_tex && !g->fade_pso);
+    ui_gpu_destroy(g);
+    return 0;
+}
+"##
+        let .Some(ran) = run_gpu_probe(probe)? else { return }
+        assert ran.status is .Code(0)
+        assert !ran.stderr.contains("ui wgpu")
+    }
+}
+
 test "a Linux frame whose new glyphs overflow the atlas still draws all its text the first time" {
     if std.os.target_os() != 0 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
