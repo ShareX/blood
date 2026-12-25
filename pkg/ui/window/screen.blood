@@ -63,6 +63,8 @@ pub shareable extern service ScreenHost {
     priv fn area(index: u64, x: u64, y: u64, w: u64, h: u64, mut out: [u8]) -> u64 = "blood_ui_screen_area"
     // FORK PATCH: #24
     priv fn front_window(mut rect: [f64], mut title: [u8]) -> u64 = "blood_ui_screen_front_window"
+    // FORK PATCH: #25
+    priv fn read_pointer() -> u64 = "blood_ui_screen_read_pointer"
 }
 
 priv fn screen_text(bytes: [u8], n: u64) -> str {
@@ -79,8 +81,10 @@ priv fn screen_text(bytes: [u8], n: u64) -> str {
 /// zeroed and freed before this returns; drop the value to free the rest. Nothing is read at any
 /// other time. On a GNOME or KDE desktop this may show a permission dialog and wait for it (60 s).
 /// Any thread may call it; each has its own picture.
-pub fn read_screen() -> ui.ScreenRead needs { ui.ScreenHost } {
-    let status = ui.ScreenHost.read()
+/// FORK PATCH: #25: when `pointer` is `true`, includes the mouse pointer where supported
+/// (Wayland `wlr-screencopy` `overlay_cursor`, X11 XFixes cursor composite, Windows GDI cursor).
+pub fn read_screen(pointer: bool = false) -> ui.ScreenRead needs { ui.ScreenHost } {
+    let status = if pointer { ui.ScreenHost.read_pointer() } else { ui.ScreenHost.read() }
     defer ui.ScreenHost.free()
     if status == 1 { return .Cancelled }
     if status == 2 { return .Denied }

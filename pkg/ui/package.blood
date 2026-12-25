@@ -44,6 +44,7 @@ Package {
                 "optional=xkbcommon",
                 "optional=xcb",
                 "optional=xcb-randr",
+                "optional=xcb-xfixes",
                 "optional=xcb-xtest",
                 "optional=wgpu_native",
                 "optional=harfbuzz",
