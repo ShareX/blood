@@ -196,7 +196,7 @@ priv fn pkg_flags(what: str) -> Option<Vec<str>> needs { std.sys.Process } fails
 priv fn linux_c() -> Vec<str> {
     [
         "pkg/ui/linux/shell_linux.c", "pkg/ui/linux/wgpu_linux.c", "pkg/ui/linux/text_linux.c", "pkg/ui/linux/a11y_linux.c", "pkg/ui/linux/smoke_linux.c",
-        "pkg/ui/linux/protocols_linux.c", "pkg/ui/linux/screen_linux.c",
+        "pkg/ui/linux/protocols_linux.c", "pkg/ui/linux/screen_linux.c", "pkg/ui/linux/input_linux.c",
     ]
 }
 

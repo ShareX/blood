@@ -5,7 +5,7 @@
 // by RandR CRTC. Pictures stay in memory and are zeroed before they are freed; the only file is
 // the one the portal itself writes, which is removed as soon as it has been read.
 //
-// The result is held here until blood_ui_screen_free; one thread at a time.
+// The result is held here until blood_ui_screen_free, for each thread on its own.
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #include "ui_linux.h"
@@ -69,11 +69,24 @@ typedef struct {
     UiScreenInfo info;
     char         name[64];
     uint8_t     *rgba;
+    const void  *direct; // FORK PATCH: #21: the Output whose buffer still holds this picture, instead of `rgba`
 } Shot;
 
-static Shot     g_shot[SCREEN_MAX];
-static uint32_t g_shot_n;
-static char     g_reason[200];
+static _Thread_local Shot     g_shot[SCREEN_MAX];
+static _Thread_local uint32_t g_shot_n;
+static _Thread_local char     g_reason[200];
+// FORK PATCH: #17: read only the display under this point, for a caller that reads often.
+static _Thread_local bool     g_only;
+static _Thread_local int32_t  g_only_x, g_only_y;
+// FORK PATCH: #21: ask the compositor to paint the pointer into the picture.
+static _Thread_local bool     g_pointer;
+
+static bool wanted(int32_t x, int32_t y, int32_t w, int32_t h) {
+    return !g_only || (g_only_x >= x && g_only_y >= y && g_only_x - x < w && g_only_y - y < h);
+}
+
+// FORK PATCH: #21: the connection and its buffer stay between reads for a caller that records.
+static _Thread_local bool     g_stay;
 
 static void wipe(void *p, size_t n) {
     if (!p) return;
@@ -128,6 +141,7 @@ typedef struct {
     size_t                           map_len;
     uint32_t                         format, w, h, stride, flags;
     bool                             offered, copying, ready, failed;
+    uint32_t                         buf_format, buf_w, buf_h, buf_stride; // what `buffer` was made for
 } Output;
 
 struct Wl {
@@ -139,6 +153,9 @@ struct Wl {
     uint32_t                           copy_ver, xdg_ver;
     Output                             out[SCREEN_MAX];
     uint32_t                           n;
+    // FORK PATCH: #21: a picture was asked for ahead of its read, for this point and pointer choice.
+    bool                               asked, asked_pointer;
+    int32_t                            asked_x, asked_y;
 };
 
 static void o_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
@@ -254,15 +271,22 @@ static bool wl_sync(Wl *wl, uint64_t deadline) {
     return ok;
 }
 
+static void buffer_drop(Output *o) {
+    if (o->buffer) wl_buffer_destroy(o->buffer);
+    if (o->map) {
+        wipe(o->map, o->map_len);
+        munmap(o->map, o->map_len);
+    }
+    o->buffer = NULL;
+    o->map = NULL;
+    o->map_len = 0;
+}
+
 static void wl_close(Wl *wl) {
     for (uint32_t i = 0; i < wl->n; i++) {
         Output *o = &wl->out[i];
         if (o->frame) zwlr_screencopy_frame_v1_destroy(o->frame);
-        if (o->buffer) wl_buffer_destroy(o->buffer);
-        if (o->map) {
-            wipe(o->map, o->map_len);
-            munmap(o->map, o->map_len);
-        }
+        buffer_drop(o);
         if (o->xdg) zxdg_output_v1_destroy(o->xdg);
         if (o->out) wl_output_destroy(o->out);
     }
@@ -336,6 +360,13 @@ static void frame_copy(Output *o) {
         o->failed = true;
         return;
     }
+    // FORK PATCH: #21: the buffer of the read before, when the picture still has the same shape.
+    if (o->buffer && o->map && o->buf_format == o->format && o->buf_w == o->w && o->buf_h == o->h && o->buf_stride == o->stride) {
+        o->copying = true;
+        zwlr_screencopy_frame_v1_copy(o->frame, o->buffer);
+        return;
+    }
+    buffer_drop(o);
     o->map_len = (size_t)o->stride * o->h;
     // Anonymous memory: no path, gone with the descriptor.
     int fd = (int)syscall(SYS_memfd_create, "blood-screen", 1u /* MFD_CLOEXEC */);
@@ -354,6 +385,10 @@ static void frame_copy(Output *o) {
     }
     close(fd);
     if (!o->buffer) { o->failed = true; return; }
+    o->buf_format = o->format;
+    o->buf_w = o->w;
+    o->buf_h = o->h;
+    o->buf_stride = o->stride;
     o->copying = true;
     zwlr_screencopy_frame_v1_copy(o->frame, o->buffer);
 }
@@ -390,6 +425,23 @@ static const struct zwlr_screencopy_frame_v1_listener frame_l = {
     .damage = f_damage, .linux_dmabuf = f_dmabuf, .buffer_done = f_buffer_done,
 };
 
+// FORK PATCH: #21: an upright picture whose pixels need only their colors swapped.
+static bool plain(const Output *o) {
+    return o->transform == 0 && (o->format == WL_SHM_FORMAT_ARGB8888 || o->format == WL_SHM_FORMAT_XRGB8888);
+}
+
+// Row `y` of a plain picture from pixel `x` on, as RGBA.
+static void plain_row(const Output *o, uint32_t x, uint32_t y, uint32_t n, uint8_t *restrict to) {
+    bool inverted = (o->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    const uint8_t *restrict from = (const uint8_t *)o->map + (size_t)(inverted ? o->h - 1 - y : y) * o->stride + (size_t)x * 4u;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t v;
+        memcpy(&v, from + (size_t)i * 4u, 4);
+        v = 0xff000000u | ((v & 0xffu) << 16) | (v & 0xff00u) | ((v >> 16) & 0xffu);
+        memcpy(to + (size_t)i * 4u, &v, 4);
+    }
+}
+
 // The copied buffer is in the output's scan-out orientation; `transform` turns it upright.
 static bool upright(Shot *sh, const Output *o) {
     uint32_t sw = o->w, sh_h = o->h;
@@ -399,6 +451,11 @@ static bool upright(Shot *sh, const Output *o) {
     if (!o->map || !bpp || o->stride < sw * bpp || (size_t)o->stride * sh_h > o->map_len) return false;
     if (!shot_alloc(sh, dw, dh)) return false;
     bool inverted = (o->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT) != 0;
+    // FORK PATCH: #21: the usual case without a call for each pixel, fast enough for a recording.
+    if (plain(o)) {
+        for (uint32_t y = 0; y < dh; y++) plain_row(o, 0, y, dw, sh->rgba + (size_t)y * dw * 4u);
+        return true;
+    }
     for (uint32_t y = 0; y < dh; y++) {
         for (uint32_t x = 0; x < dw; x++) {
             uint32_t fx = (o->transform & 4) ? dw - 1 - x : x;
@@ -417,18 +474,52 @@ static bool upright(Shot *sh, const Output *o) {
     return true;
 }
 
-static int read_screencopy(Wl *wl) {
-    uint64_t deadline = now_ms() + SCREEN_WAIT_MS;
+// Asks for a picture of every wanted display.
+static bool ask_frames(Wl *wl) {
     for (uint32_t i = 0; i < wl->n; i++) {
         Output *o = &wl->out[i];
-        o->frame = zwlr_screencopy_manager_v1_capture_output(wl->copy_mgr, 0 /* no pointer */, o->out);
-        if (!o->frame) return unavailable("could not ask the compositor for a screen picture");
+        // FORK PATCH: #21: a kept connection still has the state of the read before.
+        if (o->frame) zwlr_screencopy_frame_v1_destroy(o->frame);
+        o->frame = NULL;
+        o->offered = o->copying = o->ready = o->failed = false;
+        o->flags = 0;
+        if (!wanted(o->lx, o->ly, o->lw, o->lh)) continue;
+        o->frame = zwlr_screencopy_manager_v1_capture_output(wl->copy_mgr, g_pointer ? 1 : 0, o->out);
+        if (!o->frame) return false;
         zwlr_screencopy_frame_v1_add_listener(o->frame, &frame_l, o);
     }
+    return true;
+}
+
+// FORK PATCH: #21: asks for the next picture now, so the compositor copies while the caller works.
+static void ask_ahead(Wl *wl, int32_t x, int32_t y, bool pointer) {
+    uint64_t deadline = now_ms() + SCREEN_WAIT_MS;
+    g_only = true;
+    g_only_x = wl->asked_x = x;
+    g_only_y = wl->asked_y = y;
+    g_pointer = wl->asked_pointer = pointer;
+    wl->asked = ask_frames(wl);
+    g_only = g_pointer = false;
+    // The compositor names the layout first; the copy starts with the answer to that.
+    for (uint32_t i = 0; wl->asked && i < wl->n; i++) {
+        Output *o = &wl->out[i];
+        while (o->frame && !o->copying && !o->failed) {
+            if (!wl_step(wl->dpy, deadline)) { wl->asked = false; return; }
+        }
+    }
+    wl_display_flush(wl->dpy);
+}
+
+static int read_screencopy(Wl *wl) {
+    uint64_t deadline = now_ms() + SCREEN_WAIT_MS;
+    bool asked = wl->asked && g_only && wl->asked_x == g_only_x && wl->asked_y == g_only_y && wl->asked_pointer == g_pointer;
+    wl->asked = false;
+    if (!asked && !ask_frames(wl)) return unavailable("could not ask the compositor for a screen picture");
     for (;;) {
         bool all = true;
         for (uint32_t i = 0; i < wl->n; i++) {
             Output *o = &wl->out[i];
+            if (!o->frame) continue;
             if (o->failed) return unavailable("the compositor could not copy a display (off, or capture not permitted)");
             if (!o->ready) all = false;
         }
@@ -436,14 +527,22 @@ static int read_screencopy(Wl *wl) {
         if (!wl_step(wl->dpy, deadline)) return unavailable("the compositor did not deliver the screen picture in time");
     }
     for (uint32_t i = 0; i < wl->n; i++) {
+        if (!wl->out[i].frame) continue;
         // The layout can change while the copy runs.
         if (wl->out[i].lw <= 0 || wl->out[i].lh <= 0) return unavailable("a display reports no size");
-        shot_geometry(&g_shot[i], &wl->out[i], i);
-        if (!upright(&g_shot[i], &wl->out[i])) return unavailable("not enough memory for the screen picture");
-        g_shot[i].info.scale = (double)g_shot[i].info.pixel_w / g_shot[i].info.width_pt;
-        g_shot_n = i + 1;
+        Shot *sh = &g_shot[g_shot_n];
+        shot_geometry(sh, &wl->out[i], i);
+        const Output *o = &wl->out[i];
+        if (g_stay && plain(o) && o->map && o->w > 0 && o->h > 0 && o->w <= SCREEN_MAX_DIM && o->h <= SCREEN_MAX_DIM &&
+            o->stride >= o->w * 4u && (size_t)o->stride * o->h <= o->map_len) {
+            sh->direct = o;
+            sh->info.pixel_w = o->w;
+            sh->info.pixel_h = o->h;
+        } else if (!upright(sh, o)) return unavailable("not enough memory for the screen picture");
+        sh->info.scale = (double)sh->info.pixel_w / sh->info.width_pt;
+        g_shot_n++;
     }
-    return SCREEN_OK;
+    return g_shot_n > 0 ? SCREEN_OK : unavailable("no display is there");
 }
 
 // ---------------------------------------------------------------------------- Portal
@@ -710,7 +809,24 @@ static int read_portal(Wl *wl) {
 }
 #endif // SCREEN_HAS_PORTAL
 
+static _Thread_local Wl *g_kept;
+
+static void kept_close(void) {
+    if (!g_kept) return;
+    wl_close(g_kept);
+    free(g_kept);
+    g_kept = NULL;
+}
+
 static int read_wayland(void) {
+    if (g_stay && g_kept) {
+        int kept = read_screencopy(g_kept);
+        if (kept != SCREEN_OK) {
+            shots_free();
+            kept_close(); // the next read connects again
+        }
+        return kept;
+    }
     Wl *wl = calloc(1, sizeof(*wl));
     if (!wl) return unavailable("not enough memory");
     int status = -1;
@@ -745,6 +861,10 @@ static int read_wayland(void) {
             status = SCREEN_UNSUPPORTED;
 #endif
         }
+    }
+    if (g_stay && status == SCREEN_OK && wl->copy_mgr && wl->shm) {
+        g_kept = wl;
+        return status;
     }
     wl_close(wl);
     free(wl);
@@ -855,7 +975,7 @@ static int read_x11(void) {
             xcb_randr_get_crtc_info_reply_t *ci = xcb_randr_get_crtc_info_reply(
                 c, xcb_randr_get_crtc_info(c, crtcs[i], sr->config_timestamp), NULL);
             if (!ci) continue;
-            if (ci->width > 0 && ci->height > 0) {
+            if (ci->width > 0 && ci->height > 0 && wanted(ci->x, ci->y, ci->width, ci->height)) {
                 char name[64];
                 snprintf(name, sizeof(name), "display-%u", g_shot_n);
                 if (xcb_randr_get_crtc_info_outputs_length(ci) > 0) {
@@ -875,7 +995,7 @@ static int read_x11(void) {
     }
 #endif
     if (status == SCREEN_OK && g_shot_n == 0)
-        status = x11_add(c, scr, "display-0", 0, 0, scr->width_in_pixels, scr->height_in_pixels);
+        status = !wanted(0, 0, scr->width_in_pixels, scr->height_in_pixels) ? unavailable("no display is there") : x11_add(c, scr, "display-0", 0, 0, scr->width_in_pixels, scr->height_in_pixels);
     xcb_disconnect(c);
     return status;
 }
@@ -893,6 +1013,47 @@ uint64_t blood_ui_screen_read(void) {
     else status = unavailable("there is no display (WAYLAND_DISPLAY or DISPLAY)");
     if (status != SCREEN_OK) shots_free();
     return (uint64_t)status;
+}
+
+uint64_t blood_ui_screen_read_at(int64_t x, int64_t y) {
+    if (x < INT32_MIN / 2 || x > INT32_MAX / 2 || y < INT32_MIN / 2 || y > INT32_MAX / 2) {
+        shots_free();
+        return (uint64_t)unavailable("the coordinates are out of range");
+    }
+    g_only = true;
+    g_only_x = (int32_t)x;
+    g_only_y = (int32_t)y;
+    uint64_t status = blood_ui_screen_read();
+    g_only = false;
+    return status;
+}
+
+// FORK PATCH: #21
+uint64_t blood_ui_screen_read_at_pointer(int64_t x, int64_t y) {
+    g_pointer = true;
+    uint64_t status = blood_ui_screen_read_at(x, y);
+    g_pointer = false;
+    return status;
+}
+
+// FORK PATCH: #21: `read_at` for a caller that reads again and again: the connection and its buffer
+// stay open on this thread until blood_ui_screen_stay_end, and blood_ui_screen_area copies from it.
+uint64_t blood_ui_screen_stay(int64_t x, int64_t y, uint64_t pointer) {
+    g_stay = true;
+    uint64_t status = pointer ? blood_ui_screen_read_at_pointer(x, y) : blood_ui_screen_read_at(x, y);
+    g_stay = false;
+    return status;
+}
+
+void blood_ui_screen_stay_ahead(int64_t x, int64_t y, uint64_t pointer) {
+    if (!g_kept || x < INT32_MIN / 2 || x > INT32_MAX / 2 || y < INT32_MIN / 2 || y > INT32_MAX / 2) return;
+    shots_free(); // the copy goes into the buffer of the picture before
+    ask_ahead(g_kept, (int32_t)x, (int32_t)y, pointer != 0);
+}
+
+void blood_ui_screen_stay_end(void) {
+    shots_free();
+    kept_close();
 }
 
 uint64_t blood_ui_screen_count(void) { return g_shot_n; }

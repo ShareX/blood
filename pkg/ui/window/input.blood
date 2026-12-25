@@ -1,0 +1,69 @@
+/// FORK PATCH: #17: move the pointer, turn the wheel and press a few keys for the user.
+namespace ui
+
+/// The keys that move a page.
+@derive(Copy, Eq)
+pub enum InputKey { Home, Down, PageDown }
+
+/// Outcome of `input_open`.
+pub enum InputOpen {
+    Ok
+    /// This desktop does not let a program do it (GNOME, KDE), or it is not Linux.
+    Unsupported
+    /// It should work but failed; `reason` is plain text.
+    Unavailable { reason: str }
+}
+
+/// Native extension for `input_open` and the calls after it.
+pub shareable extern service InputHost {
+    priv fn open() -> u64 = "blood_ui_input_open"
+    priv fn close() = "blood_ui_input_close"
+    priv fn reason(mut out: [u8]) -> u64 = "blood_ui_input_reason"
+    priv fn keys() -> u64 = "blood_ui_input_keys"
+    priv fn move_to(x: f64, y: f64) -> u64 = "blood_ui_input_move"
+    priv fn wheel(notches: i64) -> u64 = "blood_ui_input_wheel"
+    priv fn key(key: u64) -> u64 = "blood_ui_input_key"
+    priv fn pointer(mut out: [f64]) -> u64 = "blood_ui_input_pointer"
+}
+
+/// Connects the fake pointer. Every event it sends is real input for the desktop: the window under
+/// the pointer gets the wheel, and the focused window gets the keys. One at a time per program,
+/// from any thread; close it with `input_close`.
+pub fn input_open() -> ui.InputOpen needs { ui.InputHost } {
+    let status = ui.InputHost.open()
+    if status == 0 { return .Ok }
+    if status == 3 { return .Unsupported }
+    let text: [u8; 200] = [0; 200]
+    let n = ui.InputHost.reason(mut text)
+    let out = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n && i < text.len {
+        out.push(text[i])
+        i += 1
+    }
+    .Unavailable { reason: try { std.text.from_utf8(out)? } catch { std.Malformed { .. } => "unreadable text" } }
+}
+
+pub fn input_close() needs { ui.InputHost } { ui.InputHost.close() }
+
+/// Whether `input_key` can work here.
+pub fn input_has_keys() -> bool needs { ui.InputHost } { ui.InputHost.keys() == 1 }
+
+/// Moves the pointer to a logical desktop point (as in `DisplayShot.origin_x`). False when the point
+/// is on no display or the desktop refused.
+pub fn input_move(x: f64, y: f64) -> bool needs { ui.InputHost } { ui.InputHost.move_to(x, y) == 1 }
+
+/// Turns the wheel under the pointer; a positive number scrolls down. At most 100 notches.
+pub fn input_wheel(notches: i32) -> bool needs { ui.InputHost } { ui.InputHost.wheel(notches.to_i64()) == 1 }
+
+/// Presses and releases a key in the focused window.
+pub fn input_key(key: ui.InputKey) -> bool needs { ui.InputHost } {
+    let code: u64 = match key { .Home => 0, .Down => 1, .PageDown => 2 }
+    ui.InputHost.key(code) == 1
+}
+
+/// Where the pointer is, on X11 only; Wayland tells a program only about its own windows.
+pub fn input_pointer() -> Option<(f64, f64)> needs { ui.InputHost } {
+    let at: [f64; 2] = [0.0, 0.0]
+    if ui.InputHost.pointer(mut at) == 1 { .Some((at[0], at[1])) } else { .None }
+}
