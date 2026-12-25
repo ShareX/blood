@@ -774,6 +774,114 @@ test "c_sig_compatible ignores leading, trailing, and repeated spaces and traili
     assert c_sig_compatible(t0, t1)
 }
 
+test "target_c_symbol_alias rewrites stat family to INODE64 on x86_64 macOS only" {
+    let pairs = [
+        ("stat", "stat$$INODE64"),
+        ("lstat", "lstat$$INODE64"),
+        ("fstat", "fstat$$INODE64"),
+        ("fstatat", "fstatat$$INODE64"),
+    ]
+    let other_targets = [
+        LlvmTarget.Aarch64MacOs,
+        LlvmTarget.Aarch64Ios,
+        LlvmTarget.X86_64Linux,
+        LlvmTarget.Aarch64Linux,
+        LlvmTarget.X86_64Windows,
+    ]
+    for (raw, want) in pairs {
+        let got = target_c_symbol_alias(.X86_64MacOs, raw)
+        assert got == .Some(want.clone())
+        assert want.len() == raw.len() + 8
+        assert want.byte(raw.len()) == 36
+        for tgt in other_targets {
+            assert target_c_symbol_alias(tgt, raw) is .None
+        }
+    }
+    assert target_c_symbol_alias(.X86_64MacOs, "write") is .None
+    assert target_c_symbol_alias(.X86_64MacOs, "__getdirentries64") is .None
+
+    let m = empty_module()
+    let memo = emit_memo(m)
+    let ptr_p = CParam.Handle { nullable: false }
+    let i32_p = CParam.Int { scalar: .I32 }
+    let i32_r = CRet.Int { scalar: .I32 }
+    let stat_sig = CSignature {
+        symbol: "stat", kind: .Plain, params: [ptr_p, ptr_p],
+        ret: i32_r, errno: true, variadic_from: .None, callbacks: [],
+    }
+    let lstat_sig = CSignature {
+        symbol: "lstat", kind: .Plain, params: [ptr_p, ptr_p],
+        ret: i32_r, errno: true, variadic_from: .None, callbacks: [],
+    }
+    let fstat_sig = CSignature {
+        symbol: "fstat", kind: .Plain, params: [i32_p, ptr_p],
+        ret: i32_r, errno: true, variadic_from: .None, callbacks: [],
+    }
+    let fstatat_sig = CSignature {
+        symbol: "fstatat", kind: .Plain, params: [i32_p, ptr_p, ptr_p, i32_p],
+        ret: i32_r, errno: true, variadic_from: .None, callbacks: [],
+    }
+    let rows: Vec<EmitRow> = []
+    collect_ccall_decls(m, mut memo, .X86_64MacOs, stat_sig, mut rows)?
+    collect_ccall_decls(m, mut memo, .X86_64MacOs, lstat_sig, mut rows)?
+    collect_ccall_decls(m, mut memo, .X86_64MacOs, fstat_sig, mut rows)?
+    collect_ccall_decls(m, mut memo, .X86_64MacOs, fstatat_sig, mut rows)?
+    collect_ccall_decls(m, mut memo, .X86_64MacOs, fstatat_sig, mut rows)?
+    sort_and_dedup(mut rows)?
+    let lines = row_lines(rows)
+    assert lines.contains("declare i32 @stat$$INODE64(ptr, ptr)")
+    assert lines.contains("declare i32 @lstat$$INODE64(ptr, ptr)")
+    assert lines.contains("declare i32 @fstat$$INODE64(i32, ptr)")
+    assert lines.contains("declare i32 @fstatat$$INODE64(i32, ptr, ptr, i32)")
+    let fstatat_count: u64 = 0
+    for line in lines {
+        assert !line.contains("@stat(")
+        assert !line.contains("@lstat(")
+        assert !line.contains("@fstat(")
+        assert !line.contains("@fstatat(")
+        if line == "declare i32 @fstatat$$INODE64(i32, ptr, ptr, i32)" {
+            fstatat_count += 1
+        }
+    }
+    assert fstatat_count == 1
+    assert decl_in(stat_sig, .Aarch64MacOs)? == "declare i32 @stat(ptr, ptr)"
+    assert decl_in(fstat_sig, .Aarch64MacOs)? == "declare i32 @fstat(i32, ptr) nounwind"
+
+    let (cx, fex, memox, mx) = cc_missing_addr_ctx(.X86_64MacOs)
+    let ir_x64 = ""
+    let addr_ops: Vec<BirOp> = []
+    for (raw, want) in pairs {
+        let call_sig = CSignature {
+            symbol: raw.clone(), kind: .Plain, params: [],
+            ret: .Handle { nullable: false }, errno: false, variadic_from: .None, callbacks: [],
+        }
+        let addr_sig = cc_addr_sig(raw)
+        c_call(mut ir_x64, mut fex, cx, mx, mut memox, 0, .None, call_sig, [])?
+        c_call(mut ir_x64, mut fex, cx, mx, mut memox, 0, .None, addr_sig, [])?
+        assert ir_x64.contains("@$want()")
+        assert ir_x64.contains("ptrtoint ptr @$want to i64")
+        assert !ir_x64.contains("@$raw(")
+        addr_ops.push(.CCall { dst: 0, errno: .None, sig: addr_sig, args: [] })
+    }
+    let addr_rows: Vec<EmitRow> = []
+    push_c_symbol_addr_decls(mut addr_rows, .X86_64MacOs, addr_ops)
+    assert addr_rows.len() == 4
+    for i in 0..4 {
+        let (_, want) = pairs[i]
+        assert addr_rows[i].key == "@$want"
+        assert addr_rows[i].text == "@$want = external global i8\n"
+    }
+
+    let (ca, fea, memoa, ma) = cc_missing_addr_ctx(.Aarch64MacOs)
+    let ir_arm = ""
+    let arm_call = CSignature {
+        symbol: "fstat", kind: .Plain, params: [],
+        ret: .Handle { nullable: false }, errno: false, variadic_from: .None, callbacks: [],
+    }
+    c_call(mut ir_arm, mut fea, ca, ma, mut memoa, 0, .None, arm_call, [])?
+    assert ir_arm.contains("@fstat()")
+}
+
 test "target_c_symbol_alias rewrites __errno_location to __errno on Android without duplicating declarations" {
     assert target_c_symbol_alias(LlvmTarget.Aarch64Android, "__errno_location") == Option.Some("__errno")
     assert target_c_symbol_alias(LlvmTarget.Aarch64Linux, "__errno_location") is Option.None

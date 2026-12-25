@@ -44,6 +44,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 29 | `pkg/ui/window/{hotkeys.blood,shell.blood}`, `pkg/ui/linux/{global_shortcuts_linux.c,x11_linux.c,shell_linux.h,shell_linux.c,wayland_stubs.c}`, `pkg/ui/win/shell_win.c`, `pkg/ui/package.blood` | Linux had no global hotkeys outside Hyprland: no X11 root key grabs and no `org.freedesktop.portal.GlobalShortcuts` client. | ShareX Blood sharex | `5e62df49` | Not reported |
 | 30 | `compiler/llvm/{llvm_rt_prelude.blood,llvm_unit_rt.blood,llvm_unit_rt_tests.blood}`, `compiler/llvm/runtime/trap_sites.blood` | `x86_64-apple-darwin` (Intel macOS) LLVM codegen failed in Apple clang with `unsupported relocation with subtraction expression` on cross-shard trap-site records (`{ i32, i32 }` PC-relative subtraction to an `external hidden` function-name global). | ShareX Blood macos-x64 | `470283ef` | Not reported |
 | 31 | `pkg/ui/desktop/win/desktop_win.c` | External `ui.desktop` Windows x86_64 builds failed because `<wchar.h>` pulls in Clang `intrin.h` `__asm__`, rejected under `-fno-gnu-inline-asm`. | ShareX Blood windows-x64 CI | `37c5a3e9` | Open: [anomalyco/blood#214](https://github.com/anomalyco/blood/issues/214) |
+| 32 | `compiler/llvm/runtime/libc.blood`, `std/rt/term_exit/{abi,state}.blood` | On `x86_64-apple-darwin` (Intel macOS) every file check answered wrongly: `stat`, `lstat`, `fstat` and `fstatat` filled the old 120-byte record while `std` read the 144-byte one, so existing files looked missing. | ShareX Blood macos-x64 CI | `@@` | Backport of `d4c1d378` ([anomalyco/blood#4582](https://github.com/anomalyco/blood/pull/4582)); drop it at the next upstream release |
 
 ## Details
 
@@ -250,6 +251,10 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     `llvm_rt_prelude.blood` and `llvm_unit_rt.blood`) while keeping compact `{ i32, i32[, i32] }` on all other
     targets. Tests: `compiler/llvm/llvm_unit_rt_tests.blood` (`trap site records use direct pointers on x86_64
     macOS and relative offsets on arm64 macOS` + full 24-test suite).
+
+32. Backport of upstream `d4c1d378`, applied unchanged. `target_c_symbol_alias` calls the `$INODE64` names of the
+    four `stat` functions on `x86_64-apple-darwin` only, and `te_decode_stat_id` reads the same layout on both Mac
+    processors. Tests: `compiler/llvm/llvm_preamble_tests.blood` and `std/rt/term_exit/state_tests.blood` (35 pass).
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
