@@ -152,6 +152,17 @@ UI_LINUX_INTERNAL bool x11_set_panel_origin(LinuxShell *s, float x, float y) {
     return !xcb_connection_has_error(s->xcb);
 }
 
+// FORK PATCH: #18: the press kept its root position; this turns it into the point inside the panel.
+UI_LINUX_INTERNAL bool x11_begin_panel_move(LinuxShell *s) {
+    float xy[2];
+    if (!s || !s->xcb || (s->ptr_buttons & (1u << UI_BUTTON_LEFT)) == 0u || s->panel_move.on || !x11_panel_origin(s, xy)) return false;
+    float sc = s->scale > 0.0f ? s->scale : 1.0f;
+    s->panel_move.grab_x = (double)s->panel_move.from_x - xy[0] * sc;
+    s->panel_move.grab_y = (double)s->panel_move.from_y - xy[1] * sc;
+    s->panel_move.on = true;
+    return true;
+}
+
 #define X11_CLIP_MAX             (4u * 1024u * 1024u)
 #define X11_CLIP_TIMEOUT_NS      100000000uLL
 #define X11_CLIP_HARD_TIMEOUT_NS 500000000uLL
@@ -1615,6 +1626,15 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         } else if (type == XCB_MOTION_NOTIFY) {
             if (!s->ignores_mouse) {
                 const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
+                // FORK PATCH: #18: root positions do not change when the panel moves under the pointer.
+                if (!(mn->state & XCB_BUTTON_MASK_1)) {
+                    s->panel_move.on = false;
+                    s->ptr_buttons &= (uint8_t)~(1u << UI_BUTTON_LEFT);
+                }
+                if (s->panel_move.on) {
+                    (void)x11_set_panel_origin(s, (float)((mn->root_x - s->panel_move.grab_x) / s->scale),
+                                               (float)((mn->root_y - s->panel_move.grab_y) / s->scale));
+                }
                 push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state),
                            mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
             }
@@ -1636,7 +1656,15 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
                 uint32_t btn = 0u;
                 if (x11_button_code(bp->detail, &btn)) {
-                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
+                    bool pressed = type == XCB_BUTTON_PRESS;
+                    uint8_t bit = (uint8_t)(1u << btn);
+                    if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+                    if (btn == UI_BUTTON_LEFT) {
+                        s->panel_move.on = false; // FORK PATCH: #18
+                        s->panel_move.from_x = bp->root_x;
+                        s->panel_move.from_y = bp->root_y;
+                    }
+                    push_point(s, pressed ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
@@ -2048,8 +2076,11 @@ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, uint64_t host, int timeout) {
 }
 
 UI_LINUX_INTERNAL void x11_set_visible(LinuxShell *s) {
-    if (!ui_shell_core_is_visible(&s->core)) xcb_unmap_window(s->xcb, s->xwin);
-    else xcb_map_window(s->xcb, s->xwin);
+    if (!ui_shell_core_is_visible(&s->core)) {
+        s->panel_move.on = false; // FORK PATCH: #18
+        s->ptr_buttons &= (uint8_t)~(1u << UI_BUTTON_LEFT);
+        xcb_unmap_window(s->xcb, s->xwin);
+    } else xcb_map_window(s->xcb, s->xwin);
     xcb_flush(s->xcb);
 }
 
