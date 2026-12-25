@@ -61,6 +61,8 @@ pub shareable extern service ScreenHost {
     priv fn stay_ahead(x: i64, y: i64, pointer: u64) = "blood_ui_screen_stay_ahead"
     priv fn stay_end() = "blood_ui_screen_stay_end"
     priv fn area(index: u64, x: u64, y: u64, w: u64, h: u64, mut out: [u8]) -> u64 = "blood_ui_screen_area"
+    // FORK PATCH: #24
+    priv fn front_window(mut rect: [f64], mut title: [u8]) -> u64 = "blood_ui_screen_front_window"
 }
 
 priv fn screen_text(bytes: [u8], n: u64) -> str {
@@ -281,4 +283,24 @@ pub fn DisplayShot.pixel(shot: ui.DisplayShot, x: u32, y: u32) -> Option<(u8, u8
     let at = (y.to_u64() * shot.pixel_w.to_u64() + x.to_u64()) * 4
     if at + 2 >= shot.rgba.len() { return .None }
     .Some((shot.rgba[at], shot.rgba[at + 1], shot.rgba[at + 2]))
+}
+
+/// FORK PATCH: #24: the window that has the keyboard, in the same logical desktop points as `DisplayShot`.
+pub struct FrontWindow {
+    pub title: str
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+/// The window in front now, without its invisible resize border. Windows only: `None` elsewhere, and
+/// when no window is in front or it is minimized. A window that spans displays of different scale is
+/// measured with the scale of the display that holds most of it.
+pub fn front_window() -> Option<ui.FrontWindow> needs { ui.ScreenHost } {
+    let rect: [f64; 4] = [0.0; 4]
+    let title: [u8; 1024] = [0; 1024]
+    let n = ui.ScreenHost.front_window(mut rect, mut title)
+    if n == 0 { return .None }
+    .Some(ui.FrontWindow { title: screen_text(title, n - 1), x: rect[0], y: rect[1], w: rect[2], h: rect[3] })
 }

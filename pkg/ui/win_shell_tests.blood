@@ -2059,3 +2059,60 @@ int main(void) {
         assert ran.status is .Code { code: 0 }
     }
 }
+
+// FORK PATCH: #23
+test "Windows shell wires screen capture, picking cover windows, and right/middle mouse buttons" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let scr: str = std.sys.Fs.read_text("pkg/ui/win/screen_win.c")?
+        let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        let wsh: str = std.sys.Fs.read_text("pkg/ui/window/shell.blood")?
+        let stubs: str = std.sys.Fs.read_text("pkg/ui/linux/wayland_stubs.c")?
+        let pkg: str = std.sys.Fs.read_text("pkg/ui/package.blood")?
+
+        for sym in [
+            "blood_ui_screen_read(",
+            "blood_ui_screen_read_at(",
+            "blood_ui_screen_read_at_pointer(",
+            "blood_ui_screen_stay(",
+            "blood_ui_screen_stay_ahead(",
+            "blood_ui_screen_stay_end(",
+            "blood_ui_screen_count(",
+            "blood_ui_screen_info(",
+            "blood_ui_screen_name(",
+            "blood_ui_screen_reason(",
+            "blood_ui_screen_pixels(",
+            "blood_ui_screen_area(",
+            "blood_ui_screen_free(",
+            // FORK PATCH: #24
+            "blood_ui_screen_front_window(",
+            "DWMWA_EXTENDED_FRAME_BOUNDS",
+            "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2",
+            "CAPTUREBLT",
+            "SecureZeroMemory(",
+            "prev && BitBlt(",
+            "NULL, DI_NORMAL);",
+            "(void)GdiFlush();",
+        ] {
+            assert scr.contains(sym)
+        }
+        assert pkg.contains("\"win/screen_win.c\"")
+        assert stubs.contains("#if !defined(_WIN32)")
+        assert wsh.contains("std.os.target_os() != 0 && std.os.target_os() != 2")
+        for row in [
+            "UI_WINDOW_COVER",
+            "DWMWCP_DONOTROUND",
+            "s->is_cover",
+            // FORK PATCH: #24 (dynamic hotkeys array now upstream via #3588; button bits via #299)
+            "reserve_hotkey_slot",
+            "AllowSetForegroundWindow(ASFW_ANY)",
+            "take_foreground(show_hwnd)",
+            "!IsHungAppWindow(front)",
+            "WM_RBUTTONDOWN",
+            "WM_MBUTTONDOWN",
+            "WM_RBUTTONUP",
+            "WM_MBUTTONUP",
+        ] {
+            assert sh.contains(row)
+        }
+    }
+}

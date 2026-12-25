@@ -122,6 +122,10 @@ _Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MO
 #define WIN_SYSMENU_SIZE_PT             36.0f
 #define WIN_REVEAL_MAX_RENDER_FAILS     8u
 #define WIN_CAPTION_CACHE_MAX_BYTES     (16u * 1024u * 1024u)
+// FORK PATCH: #23: cover window flag (matches shell.blood / shell_linux.h).
+#ifndef UI_WINDOW_COVER
+#define UI_WINDOW_COVER               0x10000u
+#endif
 #ifndef DWMSBT_NONE
 #define DWMSBT_NONE                     1
 #define DWMSBT_MAINWINDOW               2
@@ -522,6 +526,10 @@ typedef struct WinShell {
     bool              is_panel;
     bool              is_overlay;
     bool              unified_toolbar;
+    // FORK PATCH: #23: fullscreen picking cover over one display.
+    bool              is_cover;
+    uint32_t          cover_display;
+    RECT              cover_rect;
     bool              no_key;
     bool              activating;
     bool              ignores_mouse;
@@ -774,6 +782,24 @@ static void inbox_drop_resize_locked(WinShell *s) {
         dst = (dst + 1u) % INBOX_CAP;
     }
     s->tail = dst;
+}
+
+// FORK PATCH: #24: a cover must own the keyboard or Esc cannot close it. Windows refuses the plain
+// call when the key that asked for the cover was already released, so share the input state of
+// the window in front for the length of one call. A window that hangs is never joined.
+static void take_foreground(HWND hwnd) {
+    (void)SetForegroundWindow(hwnd);
+    HWND front = GetForegroundWindow();
+    if (front && front != hwnd && !IsHungAppWindow(front)) {
+        DWORD own = GetCurrentThreadId();
+        DWORD other = GetWindowThreadProcessId(front, NULL);
+        if (other != 0u && other != own && AttachThreadInput(own, other, TRUE)) {
+            (void)BringWindowToTop(hwnd);
+            (void)SetForegroundWindow(hwnd);
+            (void)AttachThreadInput(own, other, FALSE);
+        }
+    }
+    (void)SetFocus(hwnd);
 }
 
 static bool push_event_shell(WinShell *s, HostEvent ev) {
@@ -1204,10 +1230,11 @@ static void apply_dwm_attributes(WinShell *s) {
     // Keep DWMSBT_MAINWINDOW on standard windows even when EnableTransparency == 0: Windows 11 DWM
     // falls back to a solid dark/light surface automatically, whereas DWMSBT_NONE removes the
     // backdrop behind alpha == 0 pixels on WS_EX_NOREDIRECTIONBITMAP surfaces.
-    int backdrop = (s->is_overlay || s->is_panel) ? DWMSBT_NONE : DWMSBT_MAINWINDOW;
+    // FORK PATCH: #23: cover windows stay opaque and square-cornered over the frozen display.
+    int backdrop = (s->is_overlay || s->is_panel || s->is_cover) ? DWMSBT_NONE : DWMSBT_MAINWINDOW;
     (void)DwmSetWindowAttribute(s->hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
 
-    int corner = s->is_overlay ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+    int corner = (s->is_overlay || s->is_cover) ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
     (void)DwmSetWindowAttribute(s->hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
 
     if (s->is_overlay) {
@@ -2173,16 +2200,17 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 win_apply_default_window_icon(s, new_dpi);
                 if (!win_shell_alive(s)) return 0;
             }
-            if (s->suppress_dpi_suggested) return 0;
-            const RECT *suggested = (const RECT *)lp;
-            if (suggested) {
+            if (!s->is_cover && s->suppress_dpi_suggested) return 0;
+            // FORK PATCH: #23: keep a picking cover pinned to its monitor rect across DPI notifications.
+            const RECT *target_rect = s->is_cover ? &s->cover_rect : (const RECT *)lp;
+            if (target_rect) {
                 s->resizing_programmatic_depth++;
                 SetWindowPos(
-                    hwnd, NULL,
-                    suggested->left, suggested->top,
-                    suggested->right - suggested->left,
-                    suggested->bottom - suggested->top,
-                    SWP_NOZORDER | SWP_NOACTIVATE
+                    hwnd, s->is_cover ? HWND_TOPMOST : NULL,
+                    target_rect->left, target_rect->top,
+                    target_rect->right - target_rect->left,
+                    target_rect->bottom - target_rect->top,
+                    (s->is_cover ? 0u : SWP_NOZORDER) | SWP_NOACTIVATE
                 );
                 if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
                 if (!win_shell_alive(s)) return 0;
@@ -2472,6 +2500,17 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                     }
                 }
             }
+            // FORK PATCH: #23: Escape on a picking cover cancels by closing it (matches shell_linux.c).
+            if (s->is_cover && vk == VK_ESCAPE) {
+                (void)push_event_shell(s, (HostEvent){
+                    .kind = EV_QUIT,
+                    .mods = 0u,
+                    .a = 0,
+                    .b = 0,
+                    .t_ns = ts,
+                });
+                return 0;
+            }
             int32_t named = ui_win_vk_to_key(vk);
             if (named != 0) {
                 win_clear_pending_char(s);
@@ -2585,6 +2624,9 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         }
 
         case WM_HOTKEY:
+            // FORK PATCH: #24: a hotkey usually starts another program's window (a region cover).
+            // Only the program that got the key may pass on the right to take the keyboard.
+            (void)AllowSetForegroundWindow(ASFW_ANY);
             (void)push_event_shell(s, (HostEvent){
                 .kind = UI_EV_HOTKEY,
                 .a = (int32_t)wp,
@@ -3017,10 +3059,22 @@ static bool init_windowed_surface(WinShell *s) {
         bool use_dcomp = (attempt == 0) && try_dcomp;
         DWORD ex_style = ex_base | (use_dcomp ? (DWORD)WS_EX_NOREDIRECTIONBITMAP : 0u);
 
-        RECT wr = { 0, 0, (LONG)s->w_pt, (LONG)s->h_pt };
-        win_adjust_window_rect(s, &wr, style, ex_style, 96u);
         int init_x = have_init_work ? (int)init_work.left : CW_USEDEFAULT;
         int init_y = have_init_work ? (int)init_work.top : CW_USEDEFAULT;
+        int init_w = 0;
+        int init_h = 0;
+        if (s->is_cover) {
+            // FORK PATCH: #23: cover sits at the exact physical monitor rectangle above the taskbar.
+            init_x = (int)s->cover_rect.left;
+            init_y = (int)s->cover_rect.top;
+            init_w = (int)(s->cover_rect.right - s->cover_rect.left);
+            init_h = (int)(s->cover_rect.bottom - s->cover_rect.top);
+        } else {
+            RECT wr = { 0, 0, (LONG)s->w_pt, (LONG)s->h_pt };
+            win_adjust_window_rect(s, &wr, style, ex_style, 96u);
+            init_w = (int)(wr.right - wr.left);
+            init_h = (int)(wr.bottom - wr.top);
+        }
         tl_win_creating_hwnd = NULL;
         HWND hwnd = CreateWindowExW(
             ex_style,
@@ -3028,8 +3082,8 @@ static bool init_windowed_surface(WinShell *s) {
             wtitle,
             style,
             init_x, init_y,
-            wr.right - wr.left,
-            wr.bottom - wr.top,
+            init_w,
+            init_h,
             NULL, NULL, g_wndclass_hinst, s
         );
         if (!hwnd) {
@@ -3046,45 +3100,65 @@ static bool init_windowed_surface(WinShell *s) {
         tl_win_creating_hwnd = hwnd;
 
         UINT dpi = GetDpiForWindow(hwnd);
-        s->scale = dpi >= 48u ? (float)dpi / 96.0f : 1.0f;
-        if (dpi != 96u || have_init_work || s->unified_toolbar) {
-            RECT dr = {
-                0, 0,
-                (LONG)llround((double)s->w_pt * (double)s->scale),
-                (LONG)llround((double)s->h_pt * (double)s->scale),
-            };
-            win_adjust_window_rect(s, &dr, style, ex_style, dpi >= 48u ? dpi : 96u);
-            int dw = (int)(dr.right - dr.left);
-            int dh = (int)(dr.bottom - dr.top);
-            int dx = 0, dy = 0;
-            UINT swp_flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            if (s->unified_toolbar) swp_flags |= SWP_FRAMECHANGED;
-            if (dpi == 96u) swp_flags |= SWP_NOSIZE;
-            if (have_init_work) {
-                int64_t ww = (int64_t)init_work.right - (int64_t)init_work.left;
-                int64_t wh = (int64_t)init_work.bottom - (int64_t)init_work.top;
-                int32_t cx = (int32_t)((int64_t)init_work.left + (ww - (int64_t)dw) / 2);
-                int32_t cy = (int32_t)((int64_t)init_work.top + (wh - (int64_t)dh) / 2);
-                int32_t cw = (int32_t)dw;
-                int32_t ch = (int32_t)dh;
-                if (ui_win_clamp_rect_to_work(&cx, &cy, &cw, &ch,
-                        (int32_t)init_work.left, (int32_t)init_work.top,
-                        (int32_t)init_work.right, (int32_t)init_work.bottom)) {
-                    dx = cx;
-                    dy = cy;
+        if (s->is_cover) {
+            // Pin twice in case crossing to a monitor with another DPI triggers a resize once.
+            int cw = (int)(s->cover_rect.right - s->cover_rect.left);
+            int ch = (int)(s->cover_rect.bottom - s->cover_rect.top);
+            for (int pass = 0; pass < 2; pass++) {
+                s->resizing_programmatic_depth++;
+                SetWindowPos(hwnd, HWND_TOPMOST, s->cover_rect.left, s->cover_rect.top, cw, ch, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
+            }
+            dpi = GetDpiForWindow(hwnd);
+            if (dpi >= 48u) s->scale = (float)dpi / 96.0f;
+            if (!(s->scale > 0.0f)) s->scale = 1.0f;
+            uint32_t nw = (uint32_t)llround((double)cw / (double)s->scale);
+            uint32_t nh = (uint32_t)llround((double)ch / (double)s->scale);
+            if (nw < 1u) nw = 1u;
+            if (nh < 1u) nh = 1u;
+            s->w_pt = nw;
+            s->h_pt = nh;
+        } else {
+            s->scale = dpi >= 48u ? (float)dpi / 96.0f : 1.0f;
+            if (dpi != 96u || have_init_work || s->unified_toolbar) {
+                RECT dr = {
+                    0, 0,
+                    (LONG)llround((double)s->w_pt * (double)s->scale),
+                    (LONG)llround((double)s->h_pt * (double)s->scale),
+                };
+                win_adjust_window_rect(s, &dr, style, ex_style, dpi >= 48u ? dpi : 96u);
+                int dw = (int)(dr.right - dr.left);
+                int dh = (int)(dr.bottom - dr.top);
+                int dx = 0, dy = 0;
+                UINT swp_flags = SWP_NOZORDER | SWP_NOACTIVATE;
+                if (s->unified_toolbar) swp_flags |= SWP_FRAMECHANGED;
+                if (dpi == 96u) swp_flags |= SWP_NOSIZE;
+                if (have_init_work) {
+                    int64_t ww = (int64_t)init_work.right - (int64_t)init_work.left;
+                    int64_t wh = (int64_t)init_work.bottom - (int64_t)init_work.top;
+                    int32_t cx = (int32_t)((int64_t)init_work.left + (ww - (int64_t)dw) / 2);
+                    int32_t cy = (int32_t)((int64_t)init_work.top + (wh - (int64_t)dh) / 2);
+                    int32_t cw = (int32_t)dw;
+                    int32_t ch = (int32_t)dh;
+                    if (ui_win_clamp_rect_to_work(&cx, &cy, &cw, &ch,
+                            (int32_t)init_work.left, (int32_t)init_work.top,
+                            (int32_t)init_work.right, (int32_t)init_work.bottom)) {
+                        dx = cx;
+                        dy = cy;
+                    } else {
+                        swp_flags |= SWP_NOMOVE;
+                    }
                 } else {
                     swp_flags |= SWP_NOMOVE;
                 }
-            } else {
-                swp_flags |= SWP_NOMOVE;
+                if (s->unified_toolbar || (swp_flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
+                    s->resizing_programmatic_depth++;
+                    SetWindowPos(hwnd, NULL, dx, dy, dw, dh, swp_flags);
+                    if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
+                }
             }
-            if (s->unified_toolbar || (swp_flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) {
-                s->resizing_programmatic_depth++;
-                SetWindowPos(hwnd, NULL, dx, dy, dw, dh, swp_flags);
-                if (s->resizing_programmatic_depth > 0u) s->resizing_programmatic_depth--;
-            }
+            clamp_window_to_work(s, hwnd, s->w_pt, s->h_pt, false);
         }
-        clamp_window_to_work(s, hwnd, s->w_pt, s->h_pt, false);
         if (!win_shell_alive(s)) {
             tl_win_creating_hwnd = NULL;
             break;
@@ -3680,6 +3754,25 @@ static void release_own_console(void) {
     if (GetConsoleProcessList(pids, 2) == 1) FreeConsole();
 }
 
+// FORK PATCH: #6, #23: multi-display enumeration shared by blood_ui_displays and cover windows.
+#define WIN_MAX_DISPLAYS 16u
+typedef struct WinDisplayList {
+    HMONITOR mon[WIN_MAX_DISPLAYS];
+    uint32_t n;
+} WinDisplayList;
+
+static BOOL CALLBACK win_collect_display(HMONITOR mon, HDC dc, LPRECT rc, LPARAM lp) {
+    (void)dc; (void)rc;
+    WinDisplayList *l = (WinDisplayList *)lp;
+    if (l->n < WIN_MAX_DISPLAYS) l->mon[l->n++] = mon;
+    return TRUE;
+}
+
+static void win_list_displays(WinDisplayList *l) {
+    memset(l, 0, sizeof(*l));
+    (void)EnumDisplayMonitors(NULL, NULL, win_collect_display, (LPARAM)l);
+}
+
 // 2. blood_ui_open
 uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {
     release_own_console();
@@ -3694,13 +3787,15 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
 
     uint64_t base_kind = kind & UI_WINDOW_KIND_MASK;
     s->hidden = (kind & UI_WINDOW_START_HIDDEN) != 0uLL;
-    s->is_overlay = (base_kind == UI_WINDOW_OVERLAY_HUD);
-    s->is_panel = (base_kind == UI_WINDOW_FLOATING_PANEL) || s->is_overlay;
+    s->is_cover = (kind & UI_WINDOW_COVER) != 0uLL;
+    s->cover_display = (uint32_t)(kind >> 32u);
+    s->is_overlay = !s->is_cover && (base_kind == UI_WINDOW_OVERLAY_HUD);
+    s->is_panel = s->is_cover || (base_kind == UI_WINDOW_FLOATING_PANEL) || s->is_overlay;
     s->unified_toolbar = ((kind & UI_WINDOW_UNIFIED_TOOLBAR) != 0uLL) && !s->is_panel && !s->is_overlay;
     s->titlebar_h_pt = BLOOD_WIN_TITLEBAR_DEFAULT_HEIGHT_PT;
-    s->no_key = ((kind & UI_WINDOW_NO_KEY) != 0uLL) || s->is_overlay;
+    s->no_key = !s->is_cover && (((kind & UI_WINDOW_NO_KEY) != 0uLL) || s->is_overlay);
     s->activating = ((kind & UI_WINDOW_ACTIVATING) != 0uLL) && !s->no_key;
-    s->ignores_mouse = (kind & UI_WINDOW_IGNORES_MOUSE) != 0uLL;
+    s->ignores_mouse = !s->is_cover && ((kind & UI_WINDOW_IGNORES_MOUSE) != 0uLL);
     s->opacity = 1.0f;
     if ((kind & UI_WINDOW_HEADLESS_DAEMON) != 0uLL) {
         s->headless_daemon = true;
@@ -3712,6 +3807,36 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
     s->h_pt = (h == 0uLL) ? 600u : (h > 16384uLL ? 16384u : (uint32_t)h);
     s->ui_scale = 1.0f;
     s->scale = 1.0f;
+
+    if (s->is_cover) {
+        WinDisplayList dl;
+        win_list_displays(&dl);
+        if (s->cover_display >= dl.n) {
+            destroy_shell(s, false);
+            return 0uLL;
+        }
+        MONITORINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(dl.mon[s->cover_display], &mi)) {
+            destroy_shell(s, false);
+            return 0uLL;
+        }
+        int64_t cw = (int64_t)mi.rcMonitor.right - (int64_t)mi.rcMonitor.left;
+        int64_t ch = (int64_t)mi.rcMonitor.bottom - (int64_t)mi.rcMonitor.top;
+        if (cw <= 0 || ch <= 0 || cw > 16384 || ch > 16384) {
+            destroy_shell(s, false);
+            return 0uLL;
+        }
+        float sc = monitor_dpi_scale(dl.mon[s->cover_display], NULL);
+        if (!(sc > 0.0f)) sc = 1.0f;
+        s->cover_rect = mi.rcMonitor;
+        s->scale = sc;
+        s->w_pt = (uint32_t)llround((double)cw / (double)sc);
+        s->h_pt = (uint32_t)llround((double)ch / (double)sc);
+        if (s->w_pt < 1u) s->w_pt = 1u;
+        if (s->h_pt < 1u) s->h_pt = 1u;
+    }
     s->script_len = 240;
     s->hcursor = LoadCursorW(NULL, IDC_ARROW);
     s->prefer_warp = env_flag_set(L"BLOOD_UI_PREFER_WARP");
@@ -3797,6 +3922,28 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         UpdateWindow(pub_s->hwnd);
         if (!win_shell_alive(pub_s)) return 0uLL;
         if (pub_s->cloaked && !non_act) pub_s->pending_activate = true;
+        if (pub_s->is_cover) {
+            // FORK PATCH: #23: give keyboard focus to the cover under the pointer (or display 0)
+            // and seed the initial pointer position so the crosshair and magnifier appear immediately.
+            POINT cur = { 0, 0 };
+            bool has_cur = GetCursorPos(&cur) != FALSE;
+            bool cur_in = has_cur && PtInRect(&pub_s->cover_rect, cur);
+            if (cur_in || pub_s->cover_display == 0u) {
+                take_foreground(show_hwnd);
+            }
+            if (cur_in && win_shell_alive(pub_s)) {
+                float es = effective_scale(pub_s);
+                double x_pt = (double)(cur.x - pub_s->cover_rect.left) / (double)es;
+                double y_pt = (double)(cur.y - pub_s->cover_rect.top) / (double)es;
+                (void)push_event_shell(pub_s, (HostEvent){
+                    .kind = EV_MOVE,
+                    .mods = win_current_mods(),
+                    .a = clamp_fp16(x_pt),
+                    .b = clamp_fp16(y_pt),
+                    .t_ns = mono_ns(),
+                });
+            }
+        }
     }
 
     return handle;
@@ -5934,23 +6081,7 @@ uint64_t blood_ui_file_drop(uint64_t host, uint8_t *out, uint64_t out_cap) {
 }
 
 // FORK PATCH: #6: multi-display enumeration and targeted fullscreen on Windows.
-#define WIN_MAX_DISPLAYS 16u
-typedef struct WinDisplayList {
-    HMONITOR mon[WIN_MAX_DISPLAYS];
-    uint32_t n;
-} WinDisplayList;
-
-static BOOL CALLBACK win_collect_display(HMONITOR mon, HDC dc, LPRECT rc, LPARAM lp) {
-    (void)dc; (void)rc;
-    WinDisplayList *l = (WinDisplayList *)lp;
-    if (l->n < WIN_MAX_DISPLAYS) l->mon[l->n++] = mon;
-    return TRUE;
-}
-
-static void win_list_displays(WinDisplayList *l) {
-    memset(l, 0, sizeof(*l));
-    (void)EnumDisplayMonitors(NULL, NULL, win_collect_display, (LPARAM)l);
-}
+// WinDisplayList / win_list_displays are defined above blood_ui_open (shared with cover windows).
 
 uint64_t blood_ui_displays(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
     BORROW_SHELL(s, host);
