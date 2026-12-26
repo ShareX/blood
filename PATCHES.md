@@ -46,6 +46,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 31 | `pkg/ui/desktop/win/desktop_win.c` | External `ui.desktop` Windows x86_64 builds failed because `<wchar.h>` pulls in Clang `intrin.h` `__asm__`, rejected under `-fno-gnu-inline-asm`. | ShareX Blood windows-x64 CI | `37c5a3e9` | Open: [anomalyco/blood#214](https://github.com/anomalyco/blood/issues/214) |
 | 32 | `compiler/llvm/runtime/libc.blood`, `std/rt/term_exit/{abi,state}.blood` | On `x86_64-apple-darwin` (Intel macOS) every file check answered wrongly: `stat`, `lstat`, `fstat` and `fstatat` filled the old 120-byte record while `std` read the 144-byte one, so existing files looked missing. | ShareX Blood macos-x64 CI | `ee272370` | Backport of `d4c1d378` ([anomalyco/blood#4582](https://github.com/anomalyco/blood/pull/4582)); drop it at the next upstream release |
 | 33 | `pkg/ui/desktop/win/desktop_win.c` | `clipboard_write_png` on Windows wrote only the registered `"PNG"` format without `CF_DIBV5` or `CF_DIB`, so Paint, Win+V Clipboard History, browsers, and most Windows apps saw no image on the clipboard. | ShareX Blood toast / history (SHAREX-NB1) | `23653446` | Not reported |
+| 34 | `pkg/ui/win/input_win.c`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood`, `pkg/ui/window/input.blood`, `pkg/ui/win_shell_tests.blood` | `ui.input_open` and the `blood_ui_input_*` calls linked the Linux stub on Windows and always returned `Unsupported`, preventing scrolling capture from scrolling other windows on Windows. | ShareX Blood scrolling-capture (SHAREX-NB1) | `8591d873` | Not reported |
 
 ## Details
 
@@ -263,6 +264,15 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     BGRA, from which Windows also synthesizes `CF_BITMAP`) in one clipboard session with brief `OpenClipboard` retries.
     Non-PNG inputs still publish the raw `"PNG"` format. No new headers or link libraries are added. Test:
     `Windows PNG clipboard also publishes CF_DIBV5 and CF_DIB` in `pkg/ui/win_shell_tests.blood`.
+
+34. `pkg/ui/win/input_win.c` implements the 8 `blood_ui_input_*` symbols on Windows using Per-Monitor V2 DPI awareness,
+    `EnumDisplayMonitors` + dynamically loaded `GetDpiForMonitor` (`shcore.dll`) matching `screen_win.c`'s
+    `smallest_scale` logical coordinate system, `SetCursorPos` / `GetCursorPos`, and `SendInput` (`MOUSEEVENTF_WHEEL`
+    with negated `WHEEL_DELTA` so positive notches scroll down, and extended-key `VK_HOME` / `VK_DOWN` / `VK_NEXT`
+    press+release pairs). Thread-safe via `SRWLOCK` + `InitOnceExecuteOnce`; avoids `<wchar.h>` per Patch #31.
+    `wayland_stubs.c` guards its `blood_ui_input_*` stubs with `#if !defined(_WIN32)` and `pkg/ui/package.blood` adds
+    `win/input_win.c` to Windows `c_sources`. Test: `Windows input wires Win32 SendInput, SetCursorPos, GetCursorPos,
+    and mixed-DPI scaling` in `pkg/ui/win_shell_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
