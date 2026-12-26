@@ -1852,3 +1852,22 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+
+test "Windows WM_MOUSELEAVE resets tracking and emits off-window EV_MOVE when not captured" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let src: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        let start = src.find("case WM_MOUSELEAVE:") ?? 0u64
+        assert start > 0u64
+        let rest: str = src[start..src.len].clone()
+        let end = rest.find("return 0;") ?? 0u64
+        assert end > 0u64
+        let block: str = rest[0u64..(end + 9u64)].clone()
+        assert block.contains("s->mouse_tracked = false;")
+        assert block.contains("if (GetCapture() != hwnd)")
+        assert block.contains(".kind = EV_MOVE")
+        assert block.contains(".mods = win_current_mods()")
+        assert block.contains(".a = clamp_fp16(-1.0)")
+        assert block.contains(".b = clamp_fp16(-1.0)")
+        assert block.contains(".t_ns = mono_ns()")
+    }
+}

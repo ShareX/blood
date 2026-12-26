@@ -1272,6 +1272,16 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_MOUSELEAVE:
             s->mouse_tracked = false;
+            // FORK PATCH: #35: match macOS/Wayland (backport of upstream 8e9c2d531)
+            if (GetCapture() != hwnd) {
+                (void)push_event_shell(s, (HostEvent){
+                    .kind = EV_MOVE,
+                    .mods = win_current_mods(),
+                    .a = clamp_fp16(-1.0),
+                    .b = clamp_fp16(-1.0),
+                    .t_ns = mono_ns(),
+                });
+            }
             return 0;
 
         // FORK PATCH: #23: pack left (0), right (1), and middle (2) pointer buttons in bits 16..17
