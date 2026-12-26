@@ -491,6 +491,46 @@ static bool draws_every_instance(void) {
     return ok;
 }
 
+uint32_t blood_linux_register_material(uint64_t host, uint32_t slot, const uint8_t *src, uint64_t len, const uint8_t *entry, uint64_t entry_len);
+
+// FORK PATCH: #36: an app shader paints the quads of its slot and only those. A shader that does not
+// compile is refused and leaves the one before it, and an empty slot draws the plain quad.
+static bool draws_materials(void) {
+    static const char title[] = "Materials", entry[] = "paint";
+    static const char green[] = "@fragment fn paint(in: QuadVOut) -> @location(0) vec4<f32> { return vec4<f32>(0.0, f16x4(quads[in.iid].fill).x, 0.0, 1.0); }";
+    static const char broken[] = "@fragment fn paint(in: QuadVOut) -> @location(0) vec4<f32> { return nothing; }";
+    const uint8_t *src = (const uint8_t *)green, *name = (const uint8_t *)entry;
+    uint64_t host = blood_linux_open(128, 64, (const uint8_t *)title, sizeof(title) - 1);
+    if (!host) return false;
+    bool ok = blood_linux_register_material(host, 1, src, sizeof(green) - 1, name, sizeof(entry) - 1) == 1
+        && blood_linux_register_material(host, 1, (const uint8_t *)broken, sizeof(broken) - 1, name, sizeof(entry) - 1) == 0
+        && blood_linux_register_material(host, 0, src, sizeof(green) - 1, name, sizeof(entry) - 1) == 0
+        && blood_linux_register_material(host, UI_LINUX_MATERIAL_SLOTS + 1, src, sizeof(green) - 1, name, sizeof(entry) - 1) == 0
+        && blood_linux_register_material(host, 2, src, sizeof(green), name, sizeof(entry) - 1) == 0
+        && blood_linux_register_material(host, 2, src, sizeof(green) - 1, name, 0) == 0;
+    // Plain, slot 1, plain, empty slot 2: every quad is filled red.
+    QuadInst quads[4];
+    for (int i = 0; i < 4; i++) quads[i] = quad(4.0f + 32.0f * (float)i, 16, 24, 32, 1, 0, 0);
+    quads[1].kind = 64 + 1;
+    quads[3].kind = 64 + 2;
+    uint64_t dim = blood_ui_read_pixels(host, NULL, 0);
+    uint32_t w = (uint32_t)(dim >> 32), h = (uint32_t)dim;
+    size_t len = (size_t)w * h * 4u;
+    uint8_t *px = len ? malloc(len) : NULL;
+    ok = ok && px && blood_ui_present_frame(host, quads, 4, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 2u, 0)
+        && blood_ui_read_pixels(host, px, len) == len;
+    for (uint32_t i = 0; ok && i < 4; i++) {
+        const uint8_t *c = px + ((size_t)(h / 2u) * w + (16u + 32u * i) * w / 128u) * 4u;
+        bool painted = i == 1;
+        if ((c[1] > 200) == painted && (c[1] < 50) != painted) continue;
+        printf("smoke_linux: material quad %u is %u,%u,%u\n", i, c[0], c[1], c[2]);
+        ok = false;
+    }
+    free(px);
+    blood_linux_close(host);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--x11-origin")) return smoke_x11_origin();
     const char *png = NULL;
@@ -499,6 +539,8 @@ int main(int argc, char **argv) {
     // Its window closes first: the PNG checked below is the one the main window writes.
     bool many_ok = draws_every_instance();
     printf("smoke_linux: many_instances=%s\n", many_ok ? "ok" : "FAILED");
+    bool materials_ok = draws_materials();
+    printf("smoke_linux: materials=%s\n", materials_ok ? "ok" : "FAILED");
     static const char title[] = "UI Smoke";
     uint64_t host = blood_linux_open(W_PT, H_PT, (const uint8_t *)title, sizeof(title) - 1);
     if (!host) { fprintf(stderr, "smoke_linux: no host\n"); return 2; }
@@ -598,7 +640,7 @@ int main(int argc, char **argv) {
     double shift_ink = loaded ? ink_centre(&p, 176, 194, 168, 24, &sx, &sy) : 0;
     bool shift_ok = rest_ink > 100 && fabs(shift_ink - rest_ink) < 0.02 * rest_ink && fabs(sx - rx - 0.5) < 0.06 && fabs(sy - ry - 48.25) < 0.06;
     printf("smoke_linux: unseen_replace=%s grew=%lluMB\n", unseen_ok ? "ok" : "FAILED", (unsigned long long)(unseen_grew >> 20));
-    bool ok = loaded && many_ok && unseen_ok && lit(&p, 394, 24, 12, 12) > 200 && shift_ok && fam_ok == 1 && file_ok == 1 && miss_ok == 0 && image == 1 && again == 1 && spare == 2 && freed == 1
+    bool ok = loaded && many_ok && materials_ok && unseen_ok && lit(&p, 394, 24, 12, 12) > 200 && shift_ok && fam_ok == 1 && file_ok == 1 && miss_ok == 0 && image == 1 && again == 1 && spare == 2 && freed == 1
         && short_ok == 0 && full == 0 && keys == 6 && ticks > 100 && frames > 100 && loaded
         && pic > 30000 && coloured > 30000 && words > 500 && serif > 200 && lines > 500;
     free(p.px);
