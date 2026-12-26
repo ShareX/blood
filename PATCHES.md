@@ -47,6 +47,7 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 | 32 | `compiler/llvm/runtime/libc.blood`, `std/rt/term_exit/{abi,state}.blood` | On `x86_64-apple-darwin` (Intel macOS) every file check answered wrongly: `stat`, `lstat`, `fstat` and `fstatat` filled the old 120-byte record while `std` read the 144-byte one, so existing files looked missing. | ShareX Blood macos-x64 CI | `ee272370` | Backport of `d4c1d378` ([anomalyco/blood#4582](https://github.com/anomalyco/blood/pull/4582)); drop it at the next upstream release |
 | 33 | `pkg/ui/desktop/win/desktop_win.c` | `clipboard_write_png` on Windows wrote only the registered `"PNG"` format without `CF_DIBV5` or `CF_DIB`, so Paint, Win+V Clipboard History, browsers, and most Windows apps saw no image on the clipboard. | ShareX Blood toast / history (SHAREX-NB1) | `23653446` | Not reported |
 | 34 | `pkg/ui/win/input_win.c`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood`, `pkg/ui/window/input.blood`, `pkg/ui/win_shell_tests.blood` | `ui.input_open` and the `blood_ui_input_*` calls linked the Linux stub on Windows and always returned `Unsupported`, preventing scrolling capture from scrolling other windows on Windows. | ShareX Blood scrolling-capture (SHAREX-NB1) | `8591d873` | Not reported |
+| 35 | `pkg/ui/win/shell_win.c`, `pkg/ui/win_shell_tests.blood` | `WM_MOUSELEAVE` cleared `mouse_tracked` without pushing an off-window `EV_MOVE`, leaving hover stuck on Windows controls and non-activating panels such as Toast. | ShareX Blood toast | `e92fecde` | Backport of `8e9c2d531` ([anomalyco/blood#4686](https://github.com/anomalyco/blood/pull/4686)); drop it at `v0.0.23` |
 
 ## Details
 
@@ -273,6 +274,12 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
     `wayland_stubs.c` guards its `blood_ui_input_*` stubs with `#if !defined(_WIN32)` and `pkg/ui/package.blood` adds
     `win/input_win.c` to Windows `c_sources`. Test: `Windows input wires Win32 SendInput, SetCursorPos, GetCursorPos,
     and mixed-DPI scaling` in `pkg/ui/win_shell_tests.blood`.
+
+35. Minimal backport of the `WM_MOUSELEAVE` portion of upstream `8e9c2d531` (present in `v0.0.23`). When
+    `GetCapture() != hwnd`, `WM_MOUSELEAVE` now pushes `EV_MOVE` with `win_current_mods()`, `clamp_fp16(-1.0)`
+    (`-16`) for `a` and `b`, and `mono_ns()`, matching macOS `mouseExited` and Linux Wayland `pointer_left` so
+    hovered controls and non-activating panels clear hover on pointer leave. Test: `Windows WM_MOUSELEAVE resets
+    tracking and emits off-window EV_MOVE when not captured` in `pkg/ui/win_shell_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
