@@ -11,7 +11,7 @@ release, offer every fix back. Upstream anomalyco/blood takes no outside pull
 requests, so offering back means an upstream issue with the patch commit linked.
 Drop a patch when an upstream release has it. Drop the fork when none is left.
 
-## Active patches (32)
+## Active patches (33)
 
 Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source files keep matching this ledger.
 
@@ -49,6 +49,7 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
 | 31 | `pkg/ui/desktop/win/desktop_win.c` | External `ui.desktop` Windows x86_64 builds failed because `<wchar.h>` pulls in Clang `intrin.h` `__asm__`, rejected under `-fno-gnu-inline-asm`. | ShareX Blood windows-x64 CI | `4cfbf7c2` | Open: [anomalyco/blood#214](https://github.com/anomalyco/blood/issues/214) |
 | 33 | `pkg/ui/desktop/win/desktop_win.c` | `clipboard_write_png` on Windows wrote only the registered `"PNG"` format without `CF_DIBV5` or `CF_DIB`, so Paint, Win+V Clipboard History, browsers, and most Windows apps saw no image on the clipboard. | ShareX Blood toast / history (SHAREX-NB1) | `c3facafa` | Not reported |
 | 34 | `pkg/ui/win/input_win.c`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood`, `pkg/ui/window/input.blood`, `pkg/ui/win_shell_tests.blood` | `ui.input_open` and the `blood_ui_input_*` calls linked the Linux stub on Windows and always returned `Unsupported`, preventing scrolling capture from scrolling other windows on Windows. | ShareX Blood scrolling-capture (SHAREX-NB1) | `b15b211a` | Not reported |
+| 36 | `pkg/ui/linux/{shell_linux.c,wgpu_linux.c,ui_linux.h,smoke_linux.c}`, `pkg/ui/linux_shell_tests.blood` | `ui.PaintRect.material` drew a plain quad on Linux: only macOS could register an app shader, so Leech patched the UI library at compile time. | KovaForge Leech | `e83856b2` | Not reported |
 
 ## Dropped at v0.0.23 (upstreamed)
 
@@ -277,6 +278,13 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
     `wayland_stubs.c` guards its `blood_ui_input_*` stubs with `#if !defined(_WIN32)` and `pkg/ui/package.blood` adds
     `win/input_win.c` to Windows `c_sources`. Test: `Windows input wires Win32 SendInput, SetCursorPos, GetCursorPos,
     and mixed-DPI scaling` in `pkg/ui/win_shell_tests.blood`.
+
+36. `blood_linux_register_material` compiles an app WGSL fragment behind the shared `shaders.wgsl.inc` prelude and draws
+    quads of kind `64 + slot` (slots 1 to 8) with it, in painter's order. It returns the slot, or 0 when the slot, the
+    source or the entry name is refused or the shader does not compile, and then the slot keeps its previous shader.
+    An empty slot draws the plain quad, and a build without wgpu refuses every shader. Adapted from Aravinth-Earth's
+    cyriltovena/leech#22 (`1d6882b3`), MIT. Tests: `draws_materials` in `pkg/ui/linux/smoke_linux.c` (`materials=ok`)
+    and the headless stub list, both in `pkg/ui/linux_shell_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
