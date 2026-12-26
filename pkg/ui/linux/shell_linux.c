@@ -1808,6 +1808,23 @@ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uin
     return ui_gpu_register_face(s->gpu, (uint32_t)face, spec, spec_len, (uint32_t)(weight > 3u ? 3u : weight)) ? 1u : 0u;
 }
 
+// FORK PATCH: #36: registers an app WGSL fragment, as the Mac host does with Metal. Returns `slot`, or 0 when refused.
+uint32_t blood_linux_register_material(uint64_t host, uint32_t slot, const uint8_t *src, uint64_t len, const uint8_t *entry, uint64_t entry_len) {
+#if UI_LINUX_HAS_WGPU
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || slot == 0 || slot > UI_LINUX_MATERIAL_SLOTS || !src || len == 0 ||
+        len > (1u << 26) || !entry || entry_len == 0 || entry_len > 64 ||
+        memchr(src, 0, (size_t)len) || memchr(entry, 0, (size_t)entry_len)) return 0;
+    char name[65];
+    memcpy(name, entry, (size_t)entry_len);
+    name[entry_len] = '\0';
+    return ui_gpu_register_material(s->gpu, slot, (const char *)src, (size_t)len, name) ? slot : 0;
+#else
+    (void)host; (void)slot; (void)src; (void)len; (void)entry; (void)entry_len;
+    return 0;
+#endif
+}
+
 uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h) {
     BORROW_SHELL(s, host);
     if (!s || !s->gpu || image > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX) return 0;
@@ -2635,6 +2652,11 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
 uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
     (void)host; (void)face; (void)spec; (void)spec_len; (void)weight;
     errno = ENOSYS;
+    return 0;
+}
+
+uint32_t blood_linux_register_material(uint64_t host, uint32_t slot, const uint8_t *src, uint64_t len, const uint8_t *entry, uint64_t entry_len) {
+    (void)host; (void)slot; (void)src; (void)len; (void)entry; (void)entry_len;
     return 0;
 }
 

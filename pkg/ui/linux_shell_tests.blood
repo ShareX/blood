@@ -144,6 +144,7 @@ test "LinuxShell supports SurfaceMode with Wayland/X11 markers and fail-closed E
             "blood_linux_font(",
             "blood_linux_image(",
             "blood_linux_image_release(",
+            "blood_linux_register_material(", // FORK PATCH: #36
             "blood_linux_screenshot(",
             "blood_linux_close(",
         ] { assert stubs.contains(sym) }
@@ -353,6 +354,7 @@ test "the headless Linux host renders fonts, an uploaded image and moving stroke
         assert out.stdout.contains("keys=6 ") && out.stdout.contains("frames=180 ")
         assert out.stdout.contains("unseen_replace=ok ")
         assert out.stdout.contains("many_instances=ok")
+        assert out.stdout.contains("materials=ok") // FORK PATCH: #36
         assert out.stdout.contains("text_shift=ok ") && out.stdout.contains("-> ok")
         assert out.status is std.sys.Exit.Code { code: 0 }
     }
