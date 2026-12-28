@@ -1454,15 +1454,6 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
-static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
-    switch (detail) {
-        case 1u: *out = UI_BUTTON_LEFT; return true;
-        case 3u: *out = UI_BUTTON_RIGHT; return true;
-        case 2u: *out = UI_BUTTON_MIDDLE; return true;
-        default: return false;
-    }
-}
-
 static void x11_dnd_reply(LinuxShell *s, xcb_window_t to, xcb_atom_t type, uint32_t flags, uint32_t d2, uint32_t d4) {
     xcb_client_message_event_t cm = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = to, .type = type };
     cm.data.data32[0] = s->xwin;
@@ -1562,6 +1553,15 @@ static void x11_dnd_selection_notify(LinuxShell *s, X11ClipState *cs, const xcb_
     if (r && r->bytes_after != 0u) xcb_delete_property(s->xcb, s->xwin, sn->property);
     free(r);
     x11_dnd_finish(s, cs, ok);
+}
+
+static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+    switch (detail) {
+        case 1u: *out = UI_BUTTON_LEFT; return true;
+        case 3u: *out = UI_BUTTON_RIGHT; return true;
+        case 2u: *out = UI_BUTTON_MIDDLE; return true;
+        default: return false;
+    }
 }
 
 UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
@@ -1687,7 +1687,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                         s->panel_move.from_x = bp->root_x;
                         s->panel_move.from_y = bp->root_y;
                     }
-                    push_point(s, pressed ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
+                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
