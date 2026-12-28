@@ -151,7 +151,7 @@ priv fn find_rot_marker(fb: ui.engine.FrameBuffers) -> Option<(f32, f32)> {
 }
 
 test "Android routes group_opacity subtrees through ROT card marker and keeps Style at 456 bytes" {
-    assert std.mem.size_of<ui.Style>() == 456u64
+    assert std.mem.size_of<ui.Style>() == 472u64 // FORK PATCH: #3155 (456 + 16 for focus_ink)
     let app = DummyApp { clicks: 0u64 }
     let s = ui.android.Surface.new<DummyMsg>(32u64, .Light)
     s.inner.window.input_with(mut app, .Resize { width: 240.0, height: 240.0 }, group_opacity_draw, dummy_app_on)

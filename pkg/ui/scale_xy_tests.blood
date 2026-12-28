@@ -31,7 +31,7 @@ priv fn near(a: f32, b: f32) -> bool {
 }
 
 test "scale_xy: keeps ui.Style at 456 bytes and scales X independently" {
-    assert std.mem.size_of<ui.Style>() == 456u64
+    assert std.mem.size_of<ui.Style>() == 472u64 // FORK PATCH: #3155 (456 + 16 for focus_ink)
     let app = BoxApp {}
     let w = ui.Scene.open<u64>(64, 400.0, 800.0)
     let sh = ui.FakeShell {}
