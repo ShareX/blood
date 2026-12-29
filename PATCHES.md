@@ -1,6 +1,6 @@
 # Our patches on Blood
 
-Base: upstream release `v0.0.25` (`427981f4d5a53da52eaa1f70b75170bd23c2de46`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.25+sharex.1` until the next upstream release.
+Base: upstream release `v0.0.25` (`427981f4d5a53da52eaa1f70b75170bd23c2de46`). ShareX Blood pins an exact commit of branch `sharex`, versioned `0.0.25+sharex.2` until the next upstream release.
 Check this list against the branch: `git log --first-parent --no-merges 427981f4d5a53da52eaa1f70b75170bd23c2de46..sharex`.
 Each replay starts from the release tag. A merge that takes nothing (`-s ours`) then joins the old branch, so commits pinned earlier stay reachable and `sharex` is never force-pushed.
 
@@ -11,7 +11,7 @@ release, offer every fix back. Upstream anomalyco/blood takes no outside pull
 requests, so offering back means an upstream issue with the patch commit linked.
 Drop a patch when an upstream release has it. Drop the fork when none is left.
 
-## Active patches (29)
+## Active patches (30)
 
 Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source files keep matching this ledger.
 
@@ -46,6 +46,7 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
 | 33 | `pkg/ui/desktop/win/desktop_win.c` | `clipboard_write_png` on Windows wrote only the registered `"PNG"` format without `CF_DIBV5` or `CF_DIB`, so Paint, Win+V Clipboard History, browsers, and most Windows apps saw no image on the clipboard. | ShareX Blood toast / history (SHAREX-NB1) | `f16a2f76` | Not reported |
 | 34 | `pkg/ui/win/input_win.c`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood`, `pkg/ui/window/input.blood`, `pkg/ui/win_shell_tests.blood` | `ui.input_open` and the `blood_ui_input_*` calls linked the Linux stub on Windows and always returned `Unsupported`, preventing scrolling capture from scrolling other windows on Windows. | ShareX Blood scrolling-capture (SHAREX-NB1) | `40e5c82c` | Not reported |
 | 36 | `pkg/ui/linux/{shell_linux.c,wgpu_linux.c,ui_linux.h,smoke_linux.c}`, `pkg/ui/linux_shell_tests.blood` | `ui.PaintRect.material` drew a plain quad on Linux: only macOS could register an app shader, so Leech patched the UI library at compile time. | KovaForge Leech | `ee273083` | Not reported |
+| 37 | `pkg/ui/win/{d3d12_win.c,shell_win.c,ui_win.h}`, `pkg/ui/win_shell_tests.blood` | `ui.PaintRect.material` had no registration API or PSO dispatch on Windows D3D12, so custom app shaders (like Statistics liquid vessels) fell back to static flat tiles on Windows. | ShareX Blood history (Statistics) | `3b5c0758` | Not reported |
 
 ## Dropped at v0.0.25 (upstreamed)
 
@@ -278,6 +279,15 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
     An empty slot draws the plain quad, and a build without wgpu refuses every shader. Adapted from Aravinth-Earth's
     cyriltovena/leech#22 (`1d6882b3`), MIT. Tests: `draws_materials` in `pkg/ui/linux/smoke_linux.c` (`materials=ok`)
     and the headless stub list, both in `pkg/ui/linux_shell_tests.blood`.
+
+37. `blood_win_register_material` and `ui_gpu_register_material` compile an app HLSL fragment (`ps_5_1`) behind the
+    shared D3D12 `QuadInst`/`ClipRect`/`quad_vs` (`vs_5_1`) prelude using the existing lazy inbox `d3dcompiler_47.dll`
+    loader (zero startup DLL load) and dispatch quads of kind `64 + slot` (slots 1 to 8) in painter's order under
+    premultiplied alpha blending (`UI_BLEND_PREMUL`). Invalid HLSL or bad slot/entry returns `0` and leaves the slot's
+    previous pipeline intact; passing `src == NULL && len == 0` clears the slot; retained DXBC blobs rebuild the
+    material PSOs across `DXGI_ERROR_DEVICE_REMOVED` recovery, and per-ring COM refs keep in-flight PSOs alive.
+    Tests: `Windows D3D12 supports per-window HLSL app materials via blood_win_register_material` in
+    `pkg/ui/win_shell_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 
