@@ -2293,3 +2293,134 @@ int main(void) {
         assert ran.status is std.sys.Exit.Code { code: 0 }
     }
 }
+
+// FORK PATCH: #37
+test "Windows D3D12 supports per-window HLSL app materials via blood_win_register_material" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let hdr: str = std.sys.Fs.read_text("pkg/ui/win/ui_win.h")?
+        let gpu: str = std.sys.Fs.read_text("pkg/ui/win/d3d12_win.c")?
+        let sh: str = std.sys.Fs.read_text("pkg/ui/win/shell_win.c")?
+        assert hdr.contains("#define UI_WIN_MATERIAL_SLOTS 8u")
+        assert hdr.contains("ui_gpu_register_material(")
+        assert gpu.contains("UI_QUAD_MATERIAL_BASE")
+        assert gpu.contains("k_win_material_prelude")
+        assert gpu.contains("ui_gpu_register_material(")
+        assert gpu.contains("quad_pipeline_for(")
+        assert gpu.contains("ring_material_psos[")
+        assert sh.contains("blood_win_register_material(")
+    }
+
+    if std.os.target_os() != 2u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_win_mat")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath: str = td.join("win_mat_test.c")?
+        let exe: str = td.join("win_mat_test.exe")?
+        let c_src: str = r##"#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <windows.h>
+#include "pkg/ui/win/ui_win.h"
+
+static uint16_t f32_to_f16(float f) {
+    uint32_t x = 0u;
+    memcpy(&x, &f, 4u);
+    uint32_t s = (x >> 16) & 0x8000u;
+    int32_t e = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t m = x & 0x7FFFFFu;
+    if (e <= 0) return (uint16_t)s;
+    if (e >= 31) return (uint16_t)(s | 0x7C00u);
+    return (uint16_t)(s | ((uint32_t)e << 10) | (m >> 13));
+}
+
+static blood_f16x4 pack_f16x4(float a, float b, float c, float d) {
+    uint16_t bits[4] = { f32_to_f16(a), f32_to_f16(b), f32_to_f16(c), f32_to_f16(d) };
+    blood_f16x4 r;
+    memcpy(&r, bits, sizeof(r));
+    return r;
+}
+
+static QuadInst make_q(float x, float y, float w, float h, uint32_t kind, float r, float g, float b) {
+    QuadInst q;
+    memset(&q, 0, sizeof(q));
+    q.rect = (blood_f32x4){ x, y, w, h };
+    q.kind = kind;
+    q.fill = pack_f16x4(r, g, b, 1.0f);
+    return q;
+}
+
+int main(void) {
+    static const char green_hlsl[] =
+        "float4 paint_fs(QuadVOut inp) : SV_Target0 {\n"
+        "    float4 f = unpack_f16x4(quads[inp.iid].fill);\n"
+        "    return float4(0.0, f.x, 0.0, 1.0);\n"
+        "}\n";
+    static const char broken_hlsl[] =
+        "float4 paint_fs(QuadVOut inp) : SV_Target0 { return does_not_exist; }\n";
+
+    UiWinSurface surf = { .kind = UI_WIN_SURFACE_HEADLESS, .hwnd = NULL, .prefer_warp = true };
+    UiGpu *g = ui_gpu_create(&surf, 128u, 64u, 1.0f);
+    if (!g) return 1;
+
+    if (ui_gpu_register_material(g, 0u, (const uint8_t *)green_hlsl, sizeof(green_hlsl) - 1u, "paint_fs")) return 2;
+    if (ui_gpu_register_material(g, UI_WIN_MATERIAL_SLOTS + 1u, (const uint8_t *)green_hlsl, sizeof(green_hlsl) - 1u, "paint_fs")) return 3;
+    if (!ui_gpu_register_material(g, 1u, (const uint8_t *)green_hlsl, sizeof(green_hlsl) - 1u, "paint_fs")) return 4;
+    if (ui_gpu_register_material(g, 1u, (const uint8_t *)broken_hlsl, sizeof(broken_hlsl) - 1u, "paint_fs")) return 5;
+    if (ui_gpu_register_material(g, 2u, (const uint8_t *)green_hlsl, sizeof(green_hlsl) - 1u, "missing_entry")) return 6;
+
+    QuadInst qs[4] = {
+        make_q(4.0f, 16.0f, 24.0f, 32.0f, 0u, 1.0f, 0.0f, 0.0f),
+        make_q(36.0f, 16.0f, 24.0f, 32.0f, 65u, 1.0f, 0.0f, 0.0f),
+        make_q(68.0f, 16.0f, 24.0f, 32.0f, 0u, 1.0f, 0.0f, 0.0f),
+        make_q(100.0f, 16.0f, 24.0f, 32.0f, 66u, 1.0f, 0.0f, 0.0f),
+    };
+    if (ui_gpu_render(g, qs, 4u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, 0.0f, 0u) == 0uLL) return 7;
+    uint8_t px[128u * 64u * 4u];
+    if (ui_gpu_read_pixels(g, px, sizeof(px)) != sizeof(px)) return 8;
+
+    // BGRA layout: quad 0 red, quad 1 green (material slot 1), quad 2 red, quad 3 discarded (unregistered slot 2).
+    const uint8_t *p0 = &px[(32u * 128u + 16u) * 4u];
+    const uint8_t *p1 = &px[(32u * 128u + 48u) * 4u];
+    const uint8_t *p2 = &px[(32u * 128u + 80u) * 4u];
+    const uint8_t *p3 = &px[(32u * 128u + 112u) * 4u];
+    if (!(p0[2] > 240u && p0[1] < 10u)) return 9;
+    if (!(p1[1] > 240u && p1[2] < 10u)) return 10;
+    if (!(p2[2] > 240u && p2[1] < 10u)) return 11;
+    if (p3[1] > 100u || p3[2] > 100u) return 12;
+
+    // Device-removed recovery rebuilds slot 1 from retained DXBC blobs.
+    if (!ui_gpu_recover_device_removed(g)) return 13;
+    if (ui_gpu_render(g, qs, 4u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, 0.0f, 0u) == 0uLL) return 14;
+    if (ui_gpu_read_pixels(g, px, sizeof(px)) != sizeof(px)) return 15;
+    if (!(p1[1] > 240u && p1[2] < 10u)) return 16;
+
+    // Clear slot 1 and confirm it no longer renders green.
+    if (!ui_gpu_register_material(g, 1u, NULL, 0uLL, NULL)) return 17;
+    if (ui_gpu_render(g, qs, 4u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, NULL, 0u, 0.0f, 0u) == 0uLL) return 18;
+    if (ui_gpu_read_pixels(g, px, sizeof(px)) != sizeof(px)) return 19;
+    if (p1[1] > 100u) return 20;
+
+    if (ui_gpu_debug_error_count(g) != 0uLL) return 21;
+    ui_gpu_destroy(g);
+    printf("win_materials=ok\n");
+    return 0;
+}
+"##
+        std.sys.write_text(cpath, c_src)?
+        let argv: Vec<str> = [
+            "clang.exe", "-std=c23", "-O1", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS",
+            win_host_target_flag(),
+            "-Ipkg/ui", "-Ipkg/ui/mac", "-Ipkg/ui/win",
+            "pkg/ui/win/d3d12_win.c", "pkg/ui/win/text_win.c", cpath,
+            "-ld3d12", "-ldxgi", "-ldwrite", "-lole32", "-ldxguid", "-luser32", "-lgdi32",
+            "-o", exe.clone(),
+        ]
+        let built = run_cmd(argv)?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+        let ran = run_cmd([exe])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+        assert ran.stdout.contains("win_materials=ok")
+    }
+}

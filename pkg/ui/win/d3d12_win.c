@@ -56,6 +56,7 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 // Per-window CPU shadow-copy budget for re-uploading images[] across DXGI_ERROR_DEVICE_REMOVED.
 #define MAX_IMAGE_SHADOW_BYTES (64uLL * 1024uLL * 1024uLL)
 #define MAX_SHADER_SRC_BYTES   (8uLL << 20)
+#define UI_QUAD_MATERIAL_BASE  64u // FORK PATCH: #37
 #define UI_D3DCOMPILE_OPT_L3   (1u << 15) // D3DCOMPILE_OPTIMIZATION_LEVEL3 (no WARNINGS_ARE_ERRORS)
 #define MAX_IMAGES         256u
 #define MAX_IMAGE_DIM      16384u
@@ -145,6 +146,7 @@ typedef struct UiShaderBlobs {
 typedef struct UiPsoSet {
     ID3D12PipelineState *pso[UI_PSO_COUNT];
     bool                 owned[UI_PSO_COUNT];
+    ID3D12PipelineState *material_pso[UI_WIN_MATERIAL_SLOTS]; // FORK PATCH: #37
 } UiPsoSet;
 
 // 1280 = lcm(256, 80, 64, 32, 16), so every CBV address and StructuredBuffer FirstElement is exact.
@@ -757,6 +759,7 @@ struct UiGpu {
     uint32_t                    ring_ix;
     // Per-ring-slot COM refs on override PSOs in flight; released only after ring_fence[ri] retires.
     ID3D12PipelineState        *ring_psos[RING_COUNT][UI_PSO_COUNT];
+    ID3D12PipelineState        *ring_material_psos[RING_COUNT][UI_WIN_MATERIAL_SLOTS]; // FORK PATCH: #37
 
     // Persistent triple-buffered UPLOAD ring + atlas upload buffer.
     ID3D12Resource             *ring_buf;
@@ -836,6 +839,10 @@ struct UiGpu {
     char                        shader_reload_msg[512];
     ID3D12PipelineState        *override_psos[UI_PSO_COUNT];
     UiShaderBlobs               override_blobs;
+    // FORK PATCH: #37: per-window custom HLSL fragment materials (slots 1..=UI_WIN_MATERIAL_SLOTS).
+    ID3D12PipelineState        *material_psos[UI_WIN_MATERIAL_SLOTS];
+    ID3DBlob                   *material_ps_blobs[UI_WIN_MATERIAL_SLOTS];
+    ID3DBlob                   *material_vs_blob;
     void                      (*shader_ready_cb)(void *);
     void                       *shader_ready_ctx;
 
@@ -953,6 +960,10 @@ static void release_ring_psos(UiGpu *g, uint32_t ri) {
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) {
         COM_RELEASE(g->ring_psos[ri][i]);
     }
+    // FORK PATCH: #37
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        COM_RELEASE(g->ring_material_psos[ri][m]);
+    }
 }
 
 static void pso_set_release(UiPsoSet *ps) {
@@ -963,6 +974,10 @@ static void pso_set_release(UiPsoSet *ps) {
         } else {
             ps->pso[i] = NULL;
         }
+    }
+    // FORK PATCH: #37
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        COM_RELEASE(ps->material_pso[m]);
     }
 }
 
@@ -999,6 +1014,16 @@ static void acquire_frame_psos(UiGpu *g, UiPsoSet *out, uint64_t *out_gen) {
         } else {
             out->pso[i] = base[i];
             out->owned[i] = false;
+        }
+    }
+    // FORK PATCH: #37
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        ID3D12PipelineState *mp = g->material_psos[m];
+        if (mp) {
+            IUnknown_AddRef((IUnknown *)mp);
+            out->material_pso[m] = mp;
+        } else {
+            out->material_pso[m] = NULL;
         }
     }
     if (out_gen) *out_gen = g->active_pso_gen;
@@ -1422,17 +1447,36 @@ static void release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
     for (uint32_t ri = 0u; ri < RING_COUNT; ri++) release_ring_psos(g, ri);
     ID3D12PipelineState *old_ov[UI_PSO_COUNT] = { 0 };
     UiShaderBlobs old_blobs = { 0 };
+    // FORK PATCH: #37
+    ID3D12PipelineState *old_mat[UI_WIN_MATERIAL_SLOTS] = { 0 };
+    ID3DBlob *old_mat_ps[UI_WIN_MATERIAL_SLOTS] = { 0 };
+    ID3DBlob *old_mat_vs = NULL;
     AcquireSRWLockExclusive(&g->pso_mu);
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) {
         old_ov[i] = g->override_psos[i];
         g->override_psos[i] = NULL;
     }
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        old_mat[m] = g->material_psos[m];
+        g->material_psos[m] = NULL;
+    }
     if (!keep_retained) {
         old_blobs = g->override_blobs;
         memset(&g->override_blobs, 0, sizeof(g->override_blobs));
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+            old_mat_ps[m] = g->material_ps_blobs[m];
+            g->material_ps_blobs[m] = NULL;
+        }
+        old_mat_vs = g->material_vs_blob;
+        g->material_vs_blob = NULL;
     }
     ReleaseSRWLockExclusive(&g->pso_mu);
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(old_ov[i]);
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        COM_RELEASE(old_mat[m]);
+        COM_RELEASE(old_mat_ps[m]);
+    }
+    COM_RELEASE(old_mat_vs);
     shader_blobs_release(&old_blobs);
 
     drop_targets(g);
@@ -1811,6 +1855,7 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
     fresh = shared_acquire_next(stale_gen, g->surf.prefer_warp);
 #endif
     ID3D12PipelineState *stale_ov[UI_PSO_COUNT] = { 0 };
+    ID3D12PipelineState *stale_mat[UI_WIN_MATERIAL_SLOTS] = { 0 }; // FORK PATCH: #37
     AcquireSRWLockExclusive(&g->pso_mu);
     g->shared = fresh;
     g->dev_gen = fresh ? fresh->generation : stale_gen;
@@ -1820,8 +1865,13 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
         stale_ov[i] = g->override_psos[i];
         g->override_psos[i] = NULL;
     }
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        stale_mat[m] = g->material_psos[m];
+        g->material_psos[m] = NULL;
+    }
     ReleaseSRWLockExclusive(&g->pso_mu);
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(stale_ov[i]);
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) COM_RELEASE(stale_mat[m]);
 
     // Drop this window's ref on old_shared AFTER releasing its per-window resources.
     if (old_shared) {
@@ -1836,6 +1886,7 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
     if (!create_gpu_objects(g)) {
         release_gpu_objects(g, true, true);
         ID3D12PipelineState *fail_ov[UI_PSO_COUNT] = { 0 };
+        ID3D12PipelineState *fail_mat[UI_WIN_MATERIAL_SLOTS] = { 0 }; // FORK PATCH: #37
         AcquireSRWLockExclusive(&g->pso_mu);
         UiWinShared *drop = g->shared;
         g->shared = NULL;
@@ -1843,8 +1894,13 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
             fail_ov[i] = g->override_psos[i];
             g->override_psos[i] = NULL;
         }
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+            fail_mat[m] = g->material_psos[m];
+            g->material_psos[m] = NULL;
+        }
         ReleaseSRWLockExclusive(&g->pso_mu);
         for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(fail_ov[i]);
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) COM_RELEASE(fail_mat[m]);
         if (drop) shared_release(drop, g->surf.prefer_warp);
         g->device_lost = true;
         note_recover_failed(g);
@@ -1896,6 +1952,54 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
             for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(drop_psos[i]);
         }
     }
+
+    // FORK PATCH: #37: rebuild custom material PSOs from retained SM 5.1 DXBC blobs on the new device.
+    ID3DBlob *mat_vs = NULL;
+    ID3DBlob *mat_ps[UI_WIN_MATERIAL_SLOTS] = { 0 };
+    bool any_mat = false;
+    AcquireSRWLockShared(&g->pso_mu);
+    uint64_t mat_gen = g->active_pso_gen;
+    if (g->material_vs_blob) {
+        IUnknown_AddRef((IUnknown *)g->material_vs_blob);
+        mat_vs = g->material_vs_blob;
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+            if (g->material_ps_blobs[m]) {
+                IUnknown_AddRef((IUnknown *)g->material_ps_blobs[m]);
+                mat_ps[m] = g->material_ps_blobs[m];
+                any_mat = true;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&g->pso_mu);
+    if (mat_vs && any_mat) {
+        ID3D12PipelineState *rebuilt_mat[UI_WIN_MATERIAL_SLOTS] = { 0 };
+        const uint8_t *vs_p = (const uint8_t *)ID3D10Blob_GetBufferPointer(mat_vs);
+        size_t vs_n = (size_t)ID3D10Blob_GetBufferSize(mat_vs);
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+            if (!mat_ps[m]) continue;
+            rebuilt_mat[m] = make_pso_ex(
+                g->shared->device, g->shared->root_sig,
+                vs_p, vs_n,
+                (const uint8_t *)ID3D10Blob_GetBufferPointer(mat_ps[m]),
+                (size_t)ID3D10Blob_GetBufferSize(mat_ps[m]),
+                DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, UI_BLEND_PREMUL, false, NULL
+            );
+        }
+        ID3D12PipelineState *drop_mat[UI_WIN_MATERIAL_SLOTS] = { 0 };
+        AcquireSRWLockExclusive(&g->pso_mu);
+        if (g->active_pso_gen == mat_gen && g->shared == fresh && g->dev_gen == fresh->generation) {
+            for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+                drop_mat[m] = g->material_psos[m];
+                g->material_psos[m] = rebuilt_mat[m];
+            }
+        } else {
+            for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) drop_mat[m] = rebuilt_mat[m];
+        }
+        ReleaseSRWLockExclusive(&g->pso_mu);
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) COM_RELEASE(drop_mat[m]);
+    }
+    COM_RELEASE(mat_vs);
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) COM_RELEASE(mat_ps[m]);
 
     // Keep recover_backoff_us armed until RECOVER_HEALTHY_PRESENTS consecutive frames present
     // and signal cleanly so persistent immediate device removal backs off instead of spinning.
@@ -2401,6 +2505,231 @@ uint64_t ui_gpu_shader_reload_status(UiGpu *g, uint8_t *msg_out, uint64_t msg_ca
     return (uint64_t)gen | (st << 32) | (ms << 36) | ((uint64_t)n << 52);
 }
 
+// FORK PATCH: #37: shared HLSL prelude prepended to per-window custom material fragment shaders.
+static const char k_win_material_prelude[] =
+    "struct QuadInst {\n"
+    "    float4 rect;\n"
+    "    float4 clip;\n"
+    "    uint   kind;\n"
+    "    uint   flags;\n"
+    "    uint2  radii;\n"
+    "    uint2  border;\n"
+    "    uint2  fill;\n"
+    "    uint2  second_ink;\n"
+    "    uint2  shadow;\n"
+    "};\n"
+    "struct ClipRect {\n"
+    "    float4 rect;\n"
+    "    float4 radii;\n"
+    "};\n"
+    "cbuffer FrameCB : register(b0) {\n"
+    "    float2 viewport_pt;\n"
+    "    float  scale;\n"
+    "    uint   frame_ix;\n"
+    "};\n"
+    "cbuffer DrawCB : register(b1) {\n"
+    "    uint base_instance;\n"
+    "    uint clip_count;\n"
+    "    uint image_flags;\n"
+    "    uint draw_pad;\n"
+    "};\n"
+    "StructuredBuffer<QuadInst> quads : register(t0);\n"
+    "StructuredBuffer<ClipRect> clips : register(t3);\n"
+    "float2 unpack_f16x2(uint v) { return float2(f16tof32(v & 0xFFFFu), f16tof32(v >> 16)); }\n"
+    "float4 unpack_f16x4(uint2 v) {\n"
+    "    return float4(f16tof32(v.x & 0xFFFFu), f16tof32(v.x >> 16), f16tof32(v.y & 0xFFFFu), f16tof32(v.y >> 16));\n"
+    "}\n"
+    "float4 to_ndc(float2 pt) {\n"
+    "    float2 vp = max(viewport_pt, float2(1.0, 1.0));\n"
+    "    return float4((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);\n"
+    "}\n"
+    "bool clipped(float4 c, float2 pt) {\n"
+    "    if (all(c == float4(0.0, 0.0, 0.0, 0.0))) return false;\n"
+    "    return !(c.z > 0.0) || !(c.w > 0.0) || pt.x < c.x || pt.x > c.x + c.z || pt.y < c.y || pt.y > c.y + c.w;\n"
+    "}\n"
+    "float clip_coverage(ClipRect cr, float2 pt, float aa) {\n"
+    "    float4 c = cr.rect;\n"
+    "    if (all(c == float4(0.0, 0.0, 0.0, 0.0))) return 1.0;\n"
+    "    float x0 = c.x, y0 = c.y, x1 = c.x + c.z, y1 = c.y + c.w;\n"
+    "    if (!(c.z > 0.0 && c.w > 0.0 && c.z < 1e9 && c.w < 1e9) || !(pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1)) return 0.0;\n"
+    "    float tl = (cr.radii.x > 0.01 && cr.radii.x < 1e9) ? cr.radii.x : 0.0;\n"
+    "    float tr = (cr.radii.y > 0.01 && cr.radii.y < 1e9) ? cr.radii.y : 0.0;\n"
+    "    float br = (cr.radii.z > 0.01 && cr.radii.z < 1e9) ? cr.radii.z : 0.0;\n"
+    "    float bl = (cr.radii.w > 0.01 && cr.radii.w < 1e9) ? cr.radii.w : 0.0;\n"
+    "    if (max(max(tl, tr), max(br, bl)) <= 0.01) return 1.0;\n"
+    "    float2 qbox = float2(max(x0 - pt.x, pt.x - x1), max(y0 - pt.y, pt.y - y1));\n"
+    "    float d = length(max(qbox, float2(0.0, 0.0))) + min(max(qbox.x, qbox.y), 0.0);\n"
+    "    if (tl > 0.0 && pt.x < x0 + tl && pt.y < y0 + tl) d = max(d, length(pt - float2(x0 + tl, y0 + tl)) - tl);\n"
+    "    if (tr > 0.0 && pt.x > x1 - tr && pt.y < y0 + tr) d = max(d, length(pt - float2(x1 - tr, y0 + tr)) - tr);\n"
+    "    if (br > 0.0 && pt.x > x1 - br && pt.y > y1 - br) d = max(d, length(pt - float2(x1 - br, y1 - br)) - br);\n"
+    "    if (bl > 0.0 && pt.x < x0 + bl && pt.y > y1 - bl) d = max(d, length(pt - float2(x0 + bl, y1 - bl)) - bl);\n"
+    "    return saturate(0.5 - d / (2.0 * aa));\n"
+    "}\n"
+    "float sdf_rrect(float2 p, float2 half_size, float r, bool squircle) {\n"
+    "    float min_half = min(half_size.x, half_size.y);\n"
+    "    float rad = min(r, min_half);\n"
+    "    float2 q = abs(p) - (half_size - float2(rad, rad));\n"
+    "    float2 qp = max(q, float2(0.0, 0.0));\n"
+    "    float outer;\n"
+    "    if (squircle && rad > 1.5 && rad < min_half * 0.95 && qp.x > 0.0 && qp.y > 0.0) {\n"
+    "        float ratio = rad / max(min_half, 1e-4);\n"
+    "        float exp_p = lerp(2.7, 2.0, smoothstep(0.55, 0.95, ratio));\n"
+    "        float2 n = qp / rad;\n"
+    "        outer = pow(pow(max(n.x, 0.0), exp_p) + pow(max(n.y, 0.0), exp_p), 1.0 / exp_p) * rad;\n"
+    "    } else {\n"
+    "        outer = length(qp);\n"
+    "    }\n"
+    "    return outer + min(max(q.x, q.y), 0.0) - rad;\n"
+    "}\n"
+    "float ign_dither(float2 pixel_pos) {\n"
+    "    float n = frac(52.9829189 * frac(dot(pixel_pos, float2(0.06711056, 0.00583715))));\n"
+    "    return (n - 0.5) / 255.0;\n"
+    "}\n"
+    "float3 ign_dither_srgb(float2 pixel_pos, float4 premul) {\n"
+    "    float d = ign_dither(pixel_pos);\n"
+    "    float3 unpre = premul.rgb / max(premul.a, 1e-6);\n"
+    "    float3 slope = clamp(2.27488 * pow(max(unpre, float3(0.0031308, 0.0031308, 0.0031308)), float3(7.0 / 12.0, 7.0 / 12.0, 7.0 / 12.0)),\n"
+    "                         float3(1.0 / 12.92, 1.0 / 12.92, 1.0 / 12.92), float3(1.0, 1.0, 1.0));\n"
+    "    return max(premul.rgb + d * slope * premul.a, float3(0.0, 0.0, 0.0));\n"
+    "}\n"
+    "float2 unit_quad(uint vid) { return float2((float)((0x1Au >> vid) & 1u), (float)((0x34u >> vid) & 1u)); }\n"
+    "struct QuadVOut {\n"
+    "    float4 pos : SV_Position;\n"
+    "    float2 pt  : TEXCOORD0;\n"
+    "    nointerpolation uint iid : TEXCOORD1;\n"
+    "};\n"
+    "QuadVOut quad_vs(uint vid : SV_VertexID, uint inst_id : SV_InstanceID) {\n"
+    "    uint iid = base_instance + inst_id;\n"
+    "    QuadInst q = quads[iid];\n"
+    "    float4 sh = unpack_f16x4(q.shadow);\n"
+    "    float pad = (q.kind == 0u && sh.x > 0.01 && sh.w > 0.001) ? (sh.x * 2.4 + abs(sh.y) + 2.0) : 1.5;\n"
+    "    float2 lo = q.rect.xy - float2(pad, pad);\n"
+    "    float2 hi = q.rect.xy + q.rect.zw + float2(pad, pad);\n"
+    "    QuadVOut outv;\n"
+    "    outv.pt = lerp(lo, hi, unit_quad(vid));\n"
+    "    outv.pos = to_ndc(outv.pt);\n"
+    "    outv.iid = iid;\n"
+    "    return outv;\n"
+    "}\n";
+
+bool ui_gpu_register_material(UiGpu *g, uint32_t slot, const uint8_t *src, uint64_t len, const char *entry) {
+    if (!g || slot == 0u || slot > UI_WIN_MATERIAL_SLOTS) return false;
+    uint32_t idx = slot - 1u;
+    if (!src && len == 0uLL) {
+        ID3D12PipelineState *old_pso = NULL;
+        ID3DBlob *old_blob = NULL;
+        AcquireSRWLockExclusive(&g->pso_mu);
+        old_pso = g->material_psos[idx];
+        g->material_psos[idx] = NULL;
+        old_blob = g->material_ps_blobs[idx];
+        g->material_ps_blobs[idx] = NULL;
+        g->active_pso_gen++;
+        ReleaseSRWLockExclusive(&g->pso_mu);
+        COM_RELEASE(old_pso);
+        COM_RELEASE(old_blob);
+        return true;
+    }
+    if (!src || len == 0uLL || len > MAX_SHADER_SRC_BYTES || !entry || !entry[0]) return false;
+
+    UiPfnD3DCompile compile_fn = load_d3dcompile();
+    if (!compile_fn) return false;
+
+    ID3DBlob *vs_blob = NULL;
+    AcquireSRWLockShared(&g->pso_mu);
+    if (g->material_vs_blob) {
+        IUnknown_AddRef((IUnknown *)g->material_vs_blob);
+        vs_blob = g->material_vs_blob;
+    }
+    ReleaseSRWLockShared(&g->pso_mu);
+    if (!vs_blob) {
+        size_t pre_len = sizeof(k_win_material_prelude) - 1u;
+        if (compile_hlsl_entry(compile_fn, k_win_material_prelude, pre_len, "quad_vs", "vs_5_1", &vs_blob, NULL, 0u) != UI_COMPILE_OK) {
+            COM_RELEASE(vs_blob);
+            return false;
+        }
+    }
+
+    size_t pre_len = sizeof(k_win_material_prelude) - 1u;
+    size_t full_len = pre_len + 1u + (size_t)len;
+    char *full = malloc(full_len + 1u);
+    if (!full) {
+        COM_RELEASE(vs_blob);
+        return false;
+    }
+    memcpy(full, k_win_material_prelude, pre_len);
+    full[pre_len] = '\n';
+    memcpy(full + pre_len + 1u, src, (size_t)len);
+    full[full_len] = '\0';
+
+    ID3DBlob *ps_blob = NULL;
+    UiCompileRes cres = compile_hlsl_entry(compile_fn, full, full_len, entry, "ps_5_1", &ps_blob, NULL, 0u);
+    free(full);
+    if (cres != UI_COMPILE_OK || !ps_blob) {
+        COM_RELEASE(ps_blob);
+        COM_RELEASE(vs_blob);
+        return false;
+    }
+
+    bool committed = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        AcquireSRWLockShared(&g->pso_mu);
+        UiWinShared *sh = g->shared;
+        uint64_t sh_gen = g->dev_gen;
+        if (sh) shared_retain(sh);
+        ReleaseSRWLockShared(&g->pso_mu);
+
+        if (!sh || !sh->device || !sh->root_sig) {
+            if (sh) shared_release(sh, g->surf.prefer_warp);
+            break;
+        }
+
+        HRESULT hr = S_OK;
+        ID3D12PipelineState *pso = make_pso_ex(
+            sh->device, sh->root_sig,
+            (const uint8_t *)ID3D10Blob_GetBufferPointer(vs_blob),
+            (size_t)ID3D10Blob_GetBufferSize(vs_blob),
+            (const uint8_t *)ID3D10Blob_GetBufferPointer(ps_blob),
+            (size_t)ID3D10Blob_GetBufferSize(ps_blob),
+            DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, UI_BLEND_PREMUL, false, &hr
+        );
+        if (!pso) {
+            shared_release(sh, g->surf.prefer_warp);
+            break;
+        }
+
+        ID3D12PipelineState *old_pso = NULL;
+        ID3DBlob *old_ps = NULL;
+        bool retry_dev = false;
+        AcquireSRWLockExclusive(&g->pso_mu);
+        if (g->shared != sh || g->dev_gen != sh_gen) {
+            retry_dev = true;
+            old_pso = pso;
+        } else {
+            if (!g->material_vs_blob) {
+                g->material_vs_blob = vs_blob;
+                vs_blob = NULL;
+            }
+            old_pso = g->material_psos[idx];
+            g->material_psos[idx] = pso;
+            old_ps = g->material_ps_blobs[idx];
+            g->material_ps_blobs[idx] = ps_blob;
+            ps_blob = NULL;
+            g->active_pso_gen++;
+            committed = true;
+        }
+        ReleaseSRWLockExclusive(&g->pso_mu);
+
+        COM_RELEASE(old_pso);
+        COM_RELEASE(old_ps);
+        shared_release(sh, g->surf.prefer_warp);
+        if (!retry_dev) break;
+    }
+
+    COM_RELEASE(ps_blob);
+    COM_RELEASE(vs_blob);
+    return committed;
+}
+
 // -----------------------------------------------------------------------------
 // Draw helpers (7 instanced scene PSOs, DrawInstanced(6, count, 0, first))
 // -----------------------------------------------------------------------------
@@ -2420,16 +2749,26 @@ static void set_draw_cb(
     ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(cmd, 0u, 4u, vals, 0u);
 }
 
+// FORK PATCH: #37: select vibrancy or registered custom material PSO in painter's order.
+static ID3D12PipelineState *quad_pipeline_for(const UiPsoSet *psos, uint32_t kind) {
+    if (kind == 1u) return psos->pso[UI_PSO_VIBRANCY];
+    if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_WIN_MATERIAL_SLOTS) {
+        ID3D12PipelineState *mat = psos->material_pso[kind - UI_QUAD_MATERIAL_BASE - 1u];
+        if (mat) return mat;
+    }
+    return psos->pso[UI_PSO_QUAD];
+}
+
 static void draw_quads(
     UiGpu *g, ID3D12GraphicsCommandList *cmd, const UiPsoSet *psos,
     uint32_t first, uint32_t count, uint32_t clip_cnt
 ) {
     uint32_t i = first, end = first + count;
     while (i < end) {
-        bool is_vib = (g->quads[i].kind == 1u);
+        ID3D12PipelineState *pso = quad_pipeline_for(psos, g->quads[i].kind);
         uint32_t j = i + 1u;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        ID3D12GraphicsCommandList_SetPipelineState(cmd, is_vib ? psos->pso[UI_PSO_VIBRANCY] : psos->pso[UI_PSO_QUAD]);
+        while (j < end && quad_pipeline_for(psos, g->quads[j].kind) == pso) j++;
+        ID3D12GraphicsCommandList_SetPipelineState(cmd, pso);
         set_draw_cb(cmd, i, clip_cnt, 0u, 0u);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
         i = j;
@@ -3660,6 +3999,10 @@ uint64_t ui_gpu_render(
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) {
         g->ring_psos[ri][i] = psos.owned[i] ? psos.pso[i] : NULL;
     }
+    // FORK PATCH: #37
+    for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+        g->ring_material_psos[ri][m] = psos.material_pso[m];
+    }
 
     if (!use_offscreen && g->swapchain) {
         HRESULT phr = IDXGISwapChain3_Present(g->swapchain, 1u, 0u);
@@ -3870,6 +4213,10 @@ static bool ensure_offscreen_rendered(UiGpu *g, bool *out_gpu_idle) {
         // Park owned PSO refs in ring slot 0 so they remain alive until recovery tears down.
         for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) {
             g->ring_psos[0][i] = psos.owned[i] ? psos.pso[i] : NULL;
+        }
+        // FORK PATCH: #37
+        for (uint32_t m = 0u; m < UI_WIN_MATERIAL_SLOTS; m++) {
+            g->ring_material_psos[0][m] = psos.material_pso[m];
         }
         g->device_lost = true;
         g->target_fresh = false;

@@ -6010,6 +6010,29 @@ uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t
     return ui_gpu_shader_reload_status(s->gpu, msg_out, msg_cap);
 }
 
+// FORK PATCH: #37: registers an app HLSL fragment material for quads of kind 64 + slot.
+// Returns `slot`, or 0 when refused; passing src == NULL && len == 0 clears the slot.
+uint32_t blood_win_register_material(
+    uint64_t host, uint32_t slot,
+    const uint8_t *src, uint64_t len,
+    const uint8_t *entry, uint64_t entry_len
+) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || slot == 0u || slot > UI_WIN_MATERIAL_SLOTS) return 0u;
+    if (!src && len == 0uLL) {
+        return ui_gpu_register_material(s->gpu, slot, NULL, 0uLL, NULL) ? slot : 0u;
+    }
+    if (!src || len == 0uLL || len > (8uLL << 20) ||
+        !entry || entry_len == 0uLL || entry_len > 64uLL ||
+        memchr(src, 0, (size_t)len) || memchr(entry, 0, (size_t)entry_len)) {
+        return 0u;
+    }
+    char name[65];
+    memcpy(name, entry, (size_t)entry_len);
+    name[entry_len] = '\0';
+    return ui_gpu_register_material(s->gpu, slot, src, len, name) ? slot : 0u;
+}
+
 // 39. blood_ui_a11y_update
 uint64_t blood_ui_a11y_update(
     uint64_t host,
