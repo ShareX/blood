@@ -591,7 +591,7 @@ priv enum GitLazyFetch { Disable, Allow }
 
 /// Returns a hermetic Git child environment: strips [[GIT_REPO_ENV_VARS]] plus `GIT_CONFIG`,
 /// `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, and `GIT_CONFIG_SYSTEM`, disables system/global
-/// Git config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` -> null device), disables prompts
+/// Git config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), disables prompts
 /// (`GIT_TERMINAL_PROMPT=0`), and sets `GIT_NO_REPLACE_OBJECTS=1`. Sets `GIT_NO_LAZY_FETCH=1`
 /// when `lazy_fetch` is `.Disable`, and unsets it when `.Allow`.
 priv fn git_isolated_env_from(base: [str], lazy_fetch: GitLazyFetch) -> Vec<str> {
@@ -601,9 +601,9 @@ priv fn git_isolated_env_from(base: [str], lazy_fetch: GitLazyFetch) -> Vec<str>
     unsets.push("GIT_CONFIG_PARAMETERS")
     unsets.push("GIT_CONFIG_COUNT")
     unsets.push("GIT_CONFIG_SYSTEM")
-    let null_dev: str = if std.os.windows() { "NUL" } else { "/dev/null" }
+    // Git for Windows maps `/dev/null` itself; some versions (2.51.1) refuse `NUL` as a config file.
     let keys: Vec<str> = ["GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT"]
-    let vals: Vec<str> = ["1", "1", null_dev, "0"]
+    let vals: Vec<str> = ["1", "1", "/dev/null", "0"]
     match lazy_fetch {
         .Disable => {
             keys.push("GIT_NO_LAZY_FETCH")

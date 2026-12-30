@@ -199,7 +199,6 @@ priv fn pkg_git_env_entry_blocked(entry: str, is_win: bool) -> bool {
 /// Git spawn recursive `git fetch` subprocesses against shallow sources.
 priv fn pkg_git_isolated_env(index_file: Option<str>) -> Vec<str> {
     let is_win = blood.drive_core.host_path_style() is blood.drive_core.PathStyle.Windows
-    let null_dev = if is_win { "NUL" } else { "/dev/null" }
     let out: Vec<str> = []
     loop (i: u64 = 0) {
         let .Some(entry) = std.rt.env_at(i) else { break }
@@ -208,7 +207,8 @@ priv fn pkg_git_isolated_env(index_file: Option<str>) -> Vec<str> {
         continue(i + 1)
     }
     out.push("GIT_CONFIG_NOSYSTEM=1")
-    out.push("GIT_CONFIG_GLOBAL=$null_dev")
+    // Git for Windows maps `/dev/null` itself; some versions (2.51.1) refuse `NUL` as a config file.
+    out.push("GIT_CONFIG_GLOBAL=/dev/null")
     out.push("GIT_TERMINAL_PROMPT=0")
     out.push("GIT_NO_LAZY_FETCH=1")
     out.push("GIT_NO_REPLACE_OBJECTS=1")
