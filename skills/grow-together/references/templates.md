@@ -10,7 +10,7 @@ Check this list against the branch: `git log --no-merges <tag>..<branch>`.
 
 | # | Where | What was wrong | Our issue | Commits | Upstream |
 |---|---|---|---|---|---|
-| 1 | <platform or module> | <one plain sentence> | <issue> | <sha> <sha> | <PR link / branch ready / not proposed: why> |
+| 1 | <platform or module> | <one plain sentence> | <issue> | <sha> <sha> | <PR link / issue link / not proposed: why> |
 
 ## Details
 
@@ -28,6 +28,12 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 
 **Reproduce:** <steps, platform, upstream version>
 
+**Before and after** (same input, upstream `main` at `<sha>` against this branch):
+
+| Case | Before | After |
+|---|---|---|
+| <input or step> | <real output, exit status, time, or screenshot> | <the same, with the fix> |
+
 **Cause:** <file and function, and the one fact that explains it>
 
 **Fix:** <what changed, and why this way>
@@ -35,4 +41,5 @@ Drop a patch when an upstream release has it. Drop the fork when none is left.
 **Checked:** <commands and results, platforms>. Not checked: <what>.
 ```
 
-Follow upstream's own template instead when it has one.
+Follow upstream's own template instead when it has one, and keep the before/after table in
+it. For something visible, put screenshots of the same view in the two columns.

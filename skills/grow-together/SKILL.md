@@ -1,7 +1,7 @@
 ---
 name: grow-together
-description: Use at the start of every repository session to pull from the tracked upstream before work. For dependency fixes, check upstream, patch a fork, record each patch, pin the product, test it, and offer reusable changes upstream. Use for fork maintenance, upgrades, and requests to grow together or fix the framework.
-version: 1.2.0
+description: Use at the start of every repository session to pull from the tracked upstream before work. For dependency fixes, check upstream, patch a fork, record each patch, pin the product, test it, and send every real upstream bug back as a pull request with a before/after comparison, without asking first. Use for fork maintenance, upgrades, and requests to grow together or fix the framework.
+version: 1.3.0
 author: McoreD
 license: MIT
 
@@ -157,7 +157,20 @@ longer the gap, the harder the move.
 
 ## 6. Give it back
 
-For every patch that could help others, prepare the upstream contribution:
+**Every real upstream bug you find gets a pull request from your fork. Do not ask the
+owner first, and do not wait to be reminded.** This holds for a bug in code your product
+does not ship, and for one that a review or test turned up in passing. "Noted, not
+reported" is not an end state: fix it, or record who will.
+
+| What you have | What to do |
+|---|---|
+| A real bug: you can show it going wrong on upstream's current main | Open the pull request, then tell the owner with the link |
+| A new feature, or a change of intended behaviour | Ask the owner first |
+| A product-specific patch | Keep it, marked "not proposed" and why |
+| A vulnerability that puts upstream's users at risk | Use upstream's private security route if it has one, not a public pull request |
+| Anything that would reveal private information | Ask the owner first |
+
+For each one:
 
 1. Branch from **upstream's current main** and cherry-pick only that fix. Leave out your
    packaging, version suffix, ledger and product references.
@@ -165,16 +178,26 @@ For every patch that could help others, prepare the upstream contribution:
 3. Run upstream's own tests, and add one that fails without the fix.
 4. Write the PR for someone who has never heard of your product: the problem, how to
    reproduce it, the fix, how you checked it.
-5. **Opening it is the maintainer's call.** It is public and goes out under their name.
-   Show them the draft and open it only when they say so.
-6. Record the branch or PR link in the ledger, answer review comments, and when it ships
-   in a release, drop your patch on the next upgrade.
+5. **Show the difference in the body.** Every bug PR carries a before/after comparison,
+   made by running upstream's main and your branch on the same input:
+   - **Something a person can see** (a window, a picture, colours, layout): before and
+     after screenshots of the same view, side by side. Follow `pr-visual-evidence` for
+     cropping, redaction and hosting. From a fork you usually cannot attach files, so
+     use its assets branch with commit-pinned links.
+   - **Anything else** (a crash, a wrong result, a build error, speed): a table with the
+     real output, exit status or measurement in a "Before" and an "After" column. Do not
+     make a screenshot of text.
+   - Never describe a result you did not run. Say what you could not compare, and where.
+6. Open it under the account your fork uses for upstream work, then open the page once
+   and check that the tables and images show.
+7. Record the PR link in the ledger and answer review comments within what the owner
+   allows. When it ships in a release, drop your patch on the next upgrade.
 
 Some upstreams do not take outside pull requests. Issues are fine: grow together
 through their intake instead. File the issue with the problem, how to reproduce it,
-and a link to the patch commit or branch in your fork so they can take it, adapt it
-or ignore it with full information. Record the issue link in the ledger in place of
-the PR link, keep the patch replaying on each release, and drop it when a release
+the same before/after comparison, and a link to the patch commit or branch in your fork
+so they can take it, adapt it or ignore it with full information. Record the issue link
+in the ledger in place of the PR link, keep the patch replaying on each release, and drop it when a release
 contains the fix, whoever wrote the final version. Do not open a PR against a
 no-PRs policy to get attention; the issue plus a working patch is the contribution.
 
@@ -185,7 +208,9 @@ so nobody has to work it out again.
 
 - The fix is one commit with tests in the fork, with a ledger row.
 - The product pins that exact commit, and a test proves it is the copy being built.
-- Upstream status is recorded: PR link, issue link (no-PRs upstream), branch ready, not proposed (why), or fixed in a
+- Every real upstream bug found on the way has its pull request (or issue, for a no-PRs
+  upstream), with the before/after comparison in its body.
+- Upstream status is recorded: PR link, issue link, not proposed (why), or fixed in a
   release.
 - Your report says what was checked, on which platforms, and what was not.
 
