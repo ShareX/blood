@@ -11,6 +11,13 @@ release, offer every fix back. Upstream anomalyco/blood takes no outside pull
 requests, so offering back means an upstream issue with the patch commit linked.
 Drop a patch when an upstream release has it. Drop the fork when none is left.
 
+## Fork settings (not patches)
+
+- **Windows Native CI is disabled** in ShareX/blood (1 January 2027; `gh workflow disable windows.yml`). The fork
+  publishes no Windows seed, so its nightly built and tested nothing. Its `windows-2022` job also failed, because
+  the LLVM cache is limited to `anomalyco/blood` and unpacking from cold ran past the 15-minute step limit. Test
+  Windows on SHAREX-NB1. Re-enable with `gh workflow enable windows.yml` once the fork publishes a Windows seed.
+
 ## Active patches (31)
 
 Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source files keep matching this ledger.
