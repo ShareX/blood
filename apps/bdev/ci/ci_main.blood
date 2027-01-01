@@ -630,7 +630,7 @@ priv const GIT_REPO_ENV_VARS: [str; 12] = [
 
 /// Returns a hermetic Git child environment: strips [[GIT_REPO_ENV_VARS]] plus
 /// `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, and `GIT_CONFIG_SYSTEM`, disables system/global
-/// Git config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL` -> null device), disables prompts
+/// Git config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), disables prompts
 /// (`GIT_TERMINAL_PROMPT=0`), and sets `GIT_NO_LAZY_FETCH=1` and `GIT_NO_REPLACE_OBJECTS=1`.
 priv fn ci_git_isolated_env_from(base: [str]) -> Vec<str> {
     let unsets: Vec<str> = Vec.with_capacity(GIT_REPO_ENV_VARS.len() + 3u64)
@@ -638,12 +638,13 @@ priv fn ci_git_isolated_env_from(base: [str]) -> Vec<str> {
     unsets.push("GIT_CONFIG_PARAMETERS")
     unsets.push("GIT_CONFIG_COUNT")
     unsets.push("GIT_CONFIG_SYSTEM")
-    let null_dev: str = if std.os.windows() { "NUL" } else { "/dev/null" }
+    // FORK PATCH: #38
+    // Git for Windows maps `/dev/null` itself; some versions (2.51.1) refuse `NUL` as a config file.
     merge_env_overrides(
         base,
         unsets.view_of(),
         ["GIT_NO_LAZY_FETCH", "GIT_NO_REPLACE_OBJECTS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT"],
-        ["1", "1", "1", null_dev, "0"],
+        ["1", "1", "1", "/dev/null", "0"],
         host_env_case(),
     )
 }

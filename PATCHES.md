@@ -11,7 +11,7 @@ release, offer every fix back. Upstream anomalyco/blood takes no outside pull
 requests, so offering back means an upstream issue with the patch commit linked.
 Drop a patch when an upstream release has it. Drop the fork when none is left.
 
-## Active patches (30)
+## Active patches (31)
 
 Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source files keep matching this ledger.
 
@@ -47,6 +47,7 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
 | 34 | `pkg/ui/win/input_win.c`, `pkg/ui/linux/wayland_stubs.c`, `pkg/ui/package.blood`, `pkg/ui/window/input.blood`, `pkg/ui/win_shell_tests.blood` | `ui.input_open` and the `blood_ui_input_*` calls linked the Linux stub on Windows and always returned `Unsupported`, preventing scrolling capture from scrolling other windows on Windows. | ShareX Blood scrolling-capture (SHAREX-NB1) | `40e5c82c` | Not reported |
 | 36 | `pkg/ui/linux/{shell_linux.c,wgpu_linux.c,ui_linux.h,smoke_linux.c}`, `pkg/ui/linux_shell_tests.blood` | `ui.PaintRect.material` drew a plain quad on Linux: only macOS could register an app shader, so Leech patched the UI library at compile time. | KovaForge Leech | `ee273083` | Not reported |
 | 37 | `pkg/ui/win/{d3d12_win.c,shell_win.c,ui_win.h}`, `pkg/ui/win_shell_tests.blood` | `ui.PaintRect.material` had no registration API or PSO dispatch on Windows D3D12, so custom app shaders (like Statistics liquid vessels) fell back to static flat tiles on Windows. | ShareX Blood history (Statistics) | `3b5c0758` | Not reported |
+| 38 | `compiler/drive/pkg_git/lock.blood`, `apps/bdev/ci/ci_main.blood` | Git for Windows 2.51.1 stops with `unable to access 'NUL'` when `GIT_CONFIG_GLOBAL` is `NUL`, so `blood pkg fetch` could not run. | ShareX Blood windows-x64 (SHAREX-NB1) | `e5968671` | Open: [anomalyco/blood#13129](https://github.com/anomalyco/blood/issues/13129), reported by another user. |
 
 ## Dropped at v0.0.25 (upstreamed)
 
@@ -288,6 +289,11 @@ Patch numbers stay stable across replays so `FORK PATCH: #<N>` markers in source
     material PSOs across `DXGI_ERROR_DEVICE_REMOVED` recovery, and per-ring COM refs keep in-flight PSOs alive.
     Tests: `Windows D3D12 supports per-window HLSL app materials via blood_win_register_material` in
     `pkg/ui/win_shell_tests.blood`.
+
+38. `pkg_git` and `bdev ci` give Git `GIT_CONFIG_GLOBAL=/dev/null` on every host. Git for Windows maps that path
+    itself, while some versions refuse `NUL` as a config file. Tests: `pkg_git_isolated_env points Git at an empty
+    global config that this host's Git accepts` in `compiler/drive/pkg_git/pkg_git_tests.blood` and
+    `ci_git_isolated_env and git object helpers ignore replace refs` in `apps/bdev/ci/ci_tests.blood`.
 
 Next candidate, from the ShareX Blood plan: a Windows arm64 target.
 

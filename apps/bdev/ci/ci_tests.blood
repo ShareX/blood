@@ -1631,6 +1631,7 @@ test "ci_git_isolated_env and git object helpers ignore replace refs" {
         "PATH=/usr/bin",
     ])
     assert isolated.contains("GIT_NO_REPLACE_OBJECTS=1")
+    assert isolated.contains("GIT_CONFIG_GLOBAL=/dev/null")
     assert !isolated.contains("GIT_NO_REPLACE_OBJECTS=0")
     assert !isolated.contains("GIT_REPLACE_REF_BASE=refs/custom-replace/")
 

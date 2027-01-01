@@ -1803,6 +1803,20 @@ test "pkg_git clone and ls-remote ignore poisoned CWD .git/config and ambient GI
     }
 }
 
+test "pkg_git_isolated_env points Git at an empty global config that this host's Git accepts" {
+    provide { std.os.Libc, std.sys.SystemProcess } {
+        let env_off = pkg_git_isolated_env(.None)
+        assert env_off.contains("GIT_CONFIG_GLOBAL=/dev/null")
+        assert !env_off.contains("GIT_CONFIG_GLOBAL=NUL")
+        // Git for Windows 2.51.1 stops here with "unable to access 'NUL'" when the path is `NUL`.
+        let cmd = std.sys.command(pkg_git_exe()?)
+        for a in ["config", "--global", "--list"] { std.sys.arg(mut cmd, a) }
+        cmd.env = .Some(env_off)
+        let listed = std.sys.Process.run(cmd)?
+        assert listed.stdout == ""
+    }
+}
+
 test "pkg_git_isolated_env strips all GIT_* except GIT_SSL_CAINFO and GIT_SSL_CAPATH" {
     provide { std.os.Libc } {
         let root = git_cache_temp_root("pkg-git-envallow")?
